@@ -56,7 +56,19 @@ python tests\api_smoke.py          # 端到端 API（需先启动服务，默认
 python tests\e2e_ui.py             # 浏览器 UI 端到端（需先启动服务 + playwright）
 ```
 
+## 部署
+
+支持 Docker Compose（Caddy 自动 HTTPS + Basic Auth）+ GitHub Actions CI/CD，详见 [docs/部署文档.md](docs/部署文档.md)。
+
+```bat
+copy .env.example .env
+:: 编辑 .env 填入 LGCHAT_API_KEY
+docker compose up -d --build
+:: 访问 http://127.0.0.1:8010/api/health
+```
+
 ## 文档
 
 - [使用说明.md](使用说明.md)：安装配置、界面操作、API 调用示例、常见问题
+- [docs/部署文档.md](docs/部署文档.md)：Docker 容器化、Caddy HTTPS/Basic Auth、GitHub Actions CI/CD、备份恢复、运维排障
 - [docs/技术文档.md](docs/技术文档.md)：实现原理、状态图设计、SSE 协议、搜索策略、数据模型、测试结果与已知限制

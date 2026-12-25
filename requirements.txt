@@ -9,5 +9,6 @@ httpx>=0.27
 beautifulsoup4>=4.12
 pydantic>=2.0
 python-multipart>=0.0.9
+pypdf>=4.0
 # 可选：端到端 UI 测试
 # playwright>=1.50

@@ -1,0 +1,13 @@
+{$CHAT_DOMAIN:localhost} {
+	basic_auth {
+		{$BASIC_AUTH_USER:admin} {$BASIC_AUTH_HASH}
+	}
+
+	request_body {
+		max_size 40MB
+	}
+
+	reverse_proxy app:8010 {
+		flush_interval -1
+	}
+}

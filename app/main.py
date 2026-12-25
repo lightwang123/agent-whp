@@ -29,7 +29,7 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="LangGraph Chat", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=config.cors_origins(),
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -49,6 +49,16 @@ async def index() -> FileResponse:
 @app.get("/favicon.ico")
 async def favicon() -> FileResponse:
     return FileResponse(config.WEB_DIR / "favicon.svg", media_type="image/svg+xml")
+
+
+@app.get("/api/health")
+async def api_health() -> JSONResponse:
+    checks = {"db": db.ping(), "graph": graphs.graph is not None}
+    ok = all(checks.values())
+    return JSONResponse(
+        status_code=200 if ok else 503,
+        content={"status": "ok" if ok else "degraded", "checks": checks},
+    )
 
 
 # ---------------------------------------------------------------- models

@@ -1,5 +1,8 @@
 __pycache__/
 *.pyc
 data/
+backups/
 tests/screenshots/
 .venv/
+.env
+.env.local

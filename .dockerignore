@@ -1,0 +1,15 @@
+.git
+.gitignore
+.gitattributes
+.github
+data
+backups
+tests
+docs
+.env
+.env.*
+__pycache__
+*.pyc
+.venv
+run.bat
+*.md

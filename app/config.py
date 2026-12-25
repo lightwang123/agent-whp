@@ -66,6 +66,13 @@ def default_model() -> str:
     return os.environ.get("LGCHAT_MODEL") or "deepseek-v4.1-flash"
 
 
+def cors_origins() -> list[str]:
+    raw = os.environ.get("LGCHAT_CORS_ORIGINS", "").strip()
+    if not raw:
+        return ["*"]
+    return [o.strip() for o in raw.split(",") if o.strip()] or ["*"]
+
+
 def ensure_dirs() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)

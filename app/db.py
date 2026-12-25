@@ -184,3 +184,13 @@ def delete_messages_from(cid: str, seq: int) -> None:
             "DELETE FROM messages WHERE conversation_id = ? AND seq >= ?", (cid, seq)
         )
         conn.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (time.time(), cid))
+
+
+def ping() -> bool:
+    """健康检查：确认业务库可读。"""
+    try:
+        with _connect() as conn:
+            conn.execute("SELECT 1").fetchone()
+        return True
+    except Exception:
+        return False

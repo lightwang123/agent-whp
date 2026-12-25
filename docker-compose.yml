@@ -1,0 +1,59 @@
+services:
+  app:
+    image: ${IMAGE:-ghcr.io/lightwang123/agent-whp:latest}
+    build: .
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      LGCHAT_DATA_DIR: /data
+      TZ: Asia/Shanghai
+    ports:
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8010}:8010"
+    volumes:
+      - lgchat-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx,sys; sys.exit(0 if httpx.get('http://127.0.0.1:8010/api/health', timeout=4).status_code == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2.10-alpine
+    profiles: ["caddy"]
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      CHAT_DOMAIN: ${CHAT_DOMAIN:-localhost}
+      BASIC_AUTH_USER: ${BASIC_AUTH_USER:-admin}
+      BASIC_AUTH_HASH: ${BASIC_AUTH_HASH:-}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  lgchat-data:
+    name: agent-whp-data
+  caddy-data:
+    name: agent-whp-caddy-data
+  caddy-config:
+    name: agent-whp-caddy-config

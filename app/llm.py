@@ -112,7 +112,8 @@ def build_llm(
         "streaming": streaming,
         "stream_usage": False,
         "extra_body": {"enable_thinking": bool(deep_think)},
-        "timeout": httpx.Timeout(connect=15.0, read=timeout, write=30.0, pool=15.0),
+        # 标量超时：新版 openai SDK 底层切换 httpx2，不接受 httpx.Timeout 对象
+        "timeout": float(timeout),
         "max_retries": 1,
     }
     if temperature is not None:

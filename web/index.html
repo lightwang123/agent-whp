@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>LangGraph Chat - 智能助手</title>
+  <link rel="icon" href="/favicon.ico" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+  <div id="app">
+    <!-- ============ 侧边栏 ============ -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-head">
+        <a class="brand" href="#/" id="brandLink" title="开启新对话">
+          <span class="brand-logo" aria-hidden="true">
+            <svg viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="url(#brandGrad)"/><path d="M8.5 11.2C8.5 9.7 9.7 8.5 11.2 8.5h9.6c1.5 0 2.7 1.2 2.7 2.7v6.2c0 1.5-1.2 2.7-2.7 2.7H15l-4.2 3.4v-3.4h.4c-1.5 0-2.7-1.2-2.7-2.7v-6.2Z" fill="#fff"/><circle cx="13.2" cy="14.3" r="1.25" fill="#4361ee"/><circle cx="18.8" cy="14.3" r="1.25" fill="#4361ee"/><path d="M13.4 17.2c1.5 1 3.7 1 5.2 0" stroke="#4361ee" stroke-width="1.25" fill="none" stroke-linecap="round"/><defs><linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6C93FF"/><stop offset="1" stop-color="#4058F5"/></linearGradient></defs></svg>
+          </span>
+          <span class="brand-name">LangGraph Chat</span>
+        </a>
+        <button id="sidebarCollapse" class="icon-btn" title="收起侧边栏" aria-label="收起侧边栏">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
+        </button>
+      </div>
+
+      <div class="sidebar-actions">
+        <button id="newChatBtn" class="new-chat-btn">
+          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+          <span>开启新对话</span>
+        </button>
+      </div>
+
+      <nav id="convList" class="conv-list" aria-label="历史对话"></nav>
+
+      <div class="sidebar-foot">
+        <button id="themeToggle" class="foot-btn">
+          <svg class="ico-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M19.1 4.9l-1.8 1.8M6.7 17.3l-1.8 1.8"/></svg>
+          <svg class="ico-moon" viewBox="0 0 24 24"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7Z"/></svg>
+          <span id="themeLabel">深色模式</span>
+        </button>
+        <div class="user-badge">
+          <span class="avatar user-avatar">W</span>
+          <span class="user-name">本地用户</span>
+        </div>
+      </div>
+    </aside>
+    <div id="sidebarMask" class="sidebar-mask"></div>
+
+    <!-- ============ 主区域 ============ -->
+    <main id="main" class="main">
+      <header class="topbar">
+        <button id="menuBtn" class="icon-btn menu-btn" title="展开/收起侧边栏" aria-label="展开/收起侧边栏">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
+        </button>
+
+        <div class="model-picker" id="modelPicker">
+          <button id="modelBtn" class="model-btn" aria-haspopup="listbox" aria-expanded="false">
+            <span class="model-dot"></span>
+            <span id="modelName">加载中…</span>
+            <svg class="chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div id="modelMenu" class="model-menu" role="listbox"></div>
+        </div>
+
+        <span id="chatTitle" class="chat-title" title=""></span>
+
+        <div class="topbar-right">
+          <button id="exportBtn" class="icon-btn hidden" title="导出为 Markdown" aria-label="导出为 Markdown">
+            <svg viewBox="0 0 24 24"><path d="M12 3v12M7.5 10.5 12 15l4.5-4.5M4 19h16"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- 欢迎页 -->
+      <section id="welcome" class="welcome">
+        <div class="welcome-logo" aria-hidden="true">
+          <svg viewBox="0 0 32 32"><rect width="32" height="32" rx="10" fill="url(#wGrad)"/><path d="M8.5 11.2C8.5 9.7 9.7 8.5 11.2 8.5h9.6c1.5 0 2.7 1.2 2.7 2.7v6.2c0 1.5-1.2 2.7-2.7 2.7H15l-4.2 3.4v-3.4h.4c-1.5 0-2.7-1.2-2.7-2.7v-6.2Z" fill="#fff"/><circle cx="13.2" cy="14.3" r="1.25" fill="#4361ee"/><circle cx="18.8" cy="14.3" r="1.25" fill="#4361ee"/><path d="M13.4 17.2c1.5 1 3.7 1 5.2 0" stroke="#4361ee" stroke-width="1.25" fill="none" stroke-linecap="round"/><defs><linearGradient id="wGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6C93FF"/><stop offset="1" stop-color="#4058F5"/></linearGradient></defs></svg>
+        </div>
+        <h1 class="welcome-title">嗨！我是 LangGraph 助手</h1>
+        <p class="welcome-sub">深度思考、联网搜索、查最新资料、写代码，今天有什么可以帮你？</p>
+        <div class="suggestions" id="suggestions">
+          <button class="suggestion" data-prompt="今天上海的天气怎么样？">
+            <span class="sug-ico">🌤️</span><span>今天上海的天气怎么样？（试试联网搜索）</span>
+          </button>
+          <button class="suggestion" data-prompt="最近有哪些值得关注的科技新闻？请给出最新进展和来源">
+            <span class="sug-ico">📰</span><span>最近有哪些值得关注的科技新闻？</span>
+          </button>
+          <button class="suggestion" data-prompt="请用通俗易懂的方式解释一下 Transformer 的注意力机制">
+            <span class="sug-ico">🧠</span><span>通俗解释 Transformer 的注意力机制（试试深度思考）</span>
+          </button>
+          <button class="suggestion" data-prompt="帮我写一个 Python 脚本，统计指定目录下每种文件类型的大小并排序输出">
+            <span class="sug-ico">🧑‍💻</span><span>写一个 Python 脚本统计目录文件大小</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- 聊天区 -->
+      <section id="chat" class="chat hidden" aria-live="polite">
+        <div id="messages" class="messages"></div>
+        <button id="scrollBottomBtn" class="scroll-bottom hidden" title="回到底部" aria-label="回到底部">
+          <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+      </section>
+
+      <!-- 输入区 -->
+      <footer class="composer-wrap">
+        <div class="composer" id="composer">
+          <div id="attachPreview" class="attach-preview"></div>
+          <textarea id="input" rows="1" placeholder="给 LangGraph 助手发送消息" autocomplete="off" spellcheck="false"></textarea>
+          <div class="composer-bar">
+            <div class="composer-left">
+              <button id="attachBtn" class="tool-btn" title="上传文件（支持 txt / md / pdf / docx / csv / 代码等）" aria-label="上传文件">
+                <svg viewBox="0 0 24 24"><path d="M21 11.5 12.7 19.8a5 5 0 0 1-7.1-7.1l8.5-8.5a3.4 3.4 0 0 1 4.8 4.8l-8.4 8.4a1.8 1.8 0 0 1-2.6-2.6l7.6-7.6"/></svg>
+              </button>
+              <input type="file" id="fileInput" multiple hidden>
+              <button id="thinkBtn" class="toggle-pill" aria-pressed="false" title="开启后模型会先深度思考再回答">
+                <svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.7.5 1.1 1.3 1.1 2.2h5c0-.9.4-1.7 1.1-2.2A6 6 0 0 0 12 3Z"/></svg>
+                <span>深度思考</span>
+              </button>
+              <button id="searchBtn" class="toggle-pill" aria-pressed="false" title="开启后先联网搜索再回答">
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14.5 14.5 0 0 1 0 18M12 3a14.5 14.5 0 0 0 0 18"/></svg>
+                <span>联网搜索</span>
+              </button>
+            </div>
+            <div class="composer-right">
+              <span id="composerModel" class="composer-model"></span>
+              <button id="sendBtn" class="send-btn" title="发送" aria-label="发送" disabled>
+                <svg class="ico-send" viewBox="0 0 24 24"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+        <p class="disclaimer">内容由 AI 生成，请仔细甄别</p>
+      </footer>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" role="status"></div>
+
+  <script src="/static/js/markdown.js"></script>
+  <script src="/static/js/app.js"></script>
+</body>
+</html>

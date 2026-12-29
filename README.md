@@ -41,6 +41,7 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8010
 | `LGCHAT_DATABASE_URL` | PostgreSQL 连接串（优先级最高）；未设置时可用下方 `LGCHAT_DB_*` 或默认本地连接 | `postgresql://lgchat:lgchat@127.0.0.1:15432/lgchat` |
 | `LGCHAT_DB_HOST` / `PORT` / `USER` / `PASSWORD` / `NAME` | 分项数据库连接配置（Compose 内使用，指向 `postgres:5432`） | — |
 | `LGCHAT_DB_POOL_MAX` | 每个副本业务库连接池上限（checkpointer 另用 8 个连接） | `8` |
+| `LGCHAT_VERSION` | 版本号（展示在 `/api/health`；镜像构建时由 `APP_VERSION` 写入） | `dev` |
 
 ## 目录结构
 

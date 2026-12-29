@@ -58,7 +58,11 @@ async def api_health() -> JSONResponse:
     ok = all(checks.values())
     return JSONResponse(
         status_code=200 if ok else 503,
-        content={"status": "ok" if ok else "degraded", "checks": checks},
+        content={
+            "status": "ok" if ok else "degraded",
+            "version": config.app_version(),
+            "checks": checks,
+        },
     )
 
 

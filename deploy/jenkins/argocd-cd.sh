@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# 在 Jenkins 容器内执行：把 Jenkins 构建的 agent-whp 镜像更新到 Argo CD（GitOps），或回滚到上一版镜像。
+# 在 Jenkins 容器内执行：把 Jenkins 构建的 agent-whp 镜像按版本号更新到 Argo CD（GitOps），或回滚到上一版。
 #
 # 依赖：Jenkins 容器内 docker CLI + /var/run/docker.sock、git、curl、jq（/var/jenkins_home/bin/jq）
 # 环境变量（由 Jenkins 作业提供）：
-#   ACTION             deploy | rollback
-#   IMAGE_TAG          deploy 用：latest（自动取最新 agent-whp:ci-N）| ci-N | agent-whp:ci-N
-#   ROLLBACK_TAG       rollback 用：留空则从 GitOps 仓库历史中自动找上一版镜像
+#   ACTION            deploy | rollback
+#   VERSION           deploy 用：latest（自动取最新 agent-whp:ci-N）| ci-N | agent-whp:ci-N
+#   ROLLBACK_VERSION  rollback 用：留空则从 GitOps 仓库历史中自动找上一版镜像
 #   ARGOCD_URL / ARGOCD_APP / ARGOCD_USER / ARGOCD_PASSWORD
-#   GITOPS_HOST_DIR    宿主机上的 GitOps 仓库目录（通过辅助容器挂载到 /gitops）
-#   K8S_NODE           kind 节点容器名（用于 ctr images import）
-#   HEALTH_URL         发布后的服务健康检查地址（NodePort）
-#   WORKSPACE          Jenkins 工作区（读取同仓库的 gitops-update.sh）
+#   GITOPS_HOST_DIR   宿主机上的 GitOps 仓库目录（通过辅助容器挂载到 /gitops）
+#   K8S_NODE          kind 节点容器名（用于 ctr images import）
+#   HEALTH_URL        发布后的服务健康检查地址（NodePort）
+#   WORKSPACE         Jenkins 工作区（读取同仓库的 gitops-update.sh，并写入 cd-result.env）
 set -euo pipefail
 
 ACTION="${ACTION:-deploy}"
@@ -23,6 +23,11 @@ K8S_NODE="${K8S_NODE:-argocd-demo-control-plane}"
 HEALTH_URL="${HEALTH_URL:-http://host.docker.internal:18081/api/health}"
 JQ="${JQ:-/var/jenkins_home/bin/jq}"
 WORKSPACE="${WORKSPACE:-$(pwd)}"
+RESULT_FILE="${RESULT_FILE:-$WORKSPACE/cd-result.env}"
+
+# 兼容旧参数名 IMAGE_TAG / ROLLBACK_TAG
+REQUESTED_VERSION="${VERSION:-${IMAGE_TAG:-latest}}"
+REQUESTED_ROLLBACK_VERSION="${ROLLBACK_VERSION:-${ROLLBACK_TAG:-}}"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 log() { echo "==> $*"; }
@@ -58,6 +63,19 @@ resolve_image() {
   esac
 }
 
+# 所有 agent-whp:ci-N 镜像的版本→代码 commit 映射（来自镜像 org.opencontainers.image.revision 标签）
+build_revision_map() {
+  local map="" tag img rev
+  for tag in $(docker images --format '{{.Tag}}' agent-whp | sort -u); do
+    case "$tag" in ci-[0-9]*) ;; *) continue ;; esac
+    img="agent-whp:${tag}"
+    rev="$(docker image inspect "$img" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' 2>/dev/null || true)"
+    case "$rev" in ""|"<no value>") continue ;; esac
+    if [ -z "$map" ]; then map="${tag}=${rev}"; else map="${map};${tag}=${rev}"; fi
+  done
+  echo "$map"
+}
+
 load_image_to_kind() {
   local img="$1" node_images
   node_images="$(docker exec "$K8S_NODE" ctr -n k8s.io images ls -q 2>/dev/null || true)"
@@ -68,8 +86,6 @@ load_image_to_kind() {
         log "将镜像 $img 载入 kind 节点 $K8S_NODE ..."
         docker save "$img" | docker exec -i "$K8S_NODE" ctr -n k8s.io images import - 2>&1 | tail -n 3
         node_images="$(docker exec "$K8S_NODE" ctr -n k8s.io images ls -q 2>/dev/null || true)"
-      elif printf '%s\n' "$node_images" | grep -Fq "$img"; then
-        log "镜像 $img 已存在于 kind 节点，跳过载入"
       else
         die "镜像 $img 不在 Docker 主机，也不在 kind 节点 $K8S_NODE 中"
       fi
@@ -83,12 +99,12 @@ load_image_to_kind() {
 
 TARGET_IMAGE=""
 if [ "$ACTION" = "deploy" ]; then
-  TARGET_IMAGE="$(resolve_image "${IMAGE_TAG:-latest}")"
+  TARGET_IMAGE="$(resolve_image "$REQUESTED_VERSION")"
   if ! docker image inspect "$TARGET_IMAGE" >/dev/null 2>&1; then
     die "Docker 主机上没有镜像 $TARGET_IMAGE；可用镜像: $(docker images --format '{{.Repository}}:{{.Tag}}' agent-whp | tr '\n' ' ')"
   fi
-elif [ -n "${ROLLBACK_TAG:-}" ]; then
-  TARGET_IMAGE="$(resolve_image "$ROLLBACK_TAG")"
+elif [ -n "$REQUESTED_ROLLBACK_VERSION" ]; then
+  TARGET_IMAGE="$(resolve_image "$REQUESTED_ROLLBACK_VERSION")"
 fi
 
 log "ACTION=$ACTION TARGET_IMAGE=${TARGET_IMAGE:-<从 GitOps 历史自动选择>}"
@@ -96,6 +112,7 @@ log "ACTION=$ACTION TARGET_IMAGE=${TARGET_IMAGE:-<从 GitOps 历史自动选择>
 UPDATE_SCRIPT="$WORKSPACE/deploy/jenkins/gitops-update.sh"
 [ -f "$UPDATE_SCRIPT" ] || die "找不到 $UPDATE_SCRIPT"
 
+IMAGE_REVISIONS="$(build_revision_map)"
 log "更新 GitOps 仓库（宿主机目录 $GITOPS_HOST_DIR）..."
 set +e
 UPDATE_OUT="$(docker run --rm -i \
@@ -103,6 +120,7 @@ UPDATE_OUT="$(docker run --rm -i \
   -e ACTION="$ACTION" \
   -e TARGET_IMAGE="$TARGET_IMAGE" \
   -e BUILD_NUMBER="${BUILD_NUMBER:-manual}" \
+  -e IMAGE_REVISIONS="$IMAGE_REVISIONS" \
   --entrypoint sh alpine/git -s < "$UPDATE_SCRIPT" 2>&1)"
 UPDATE_RC=$?
 set -e
@@ -112,9 +130,11 @@ printf '%s\n' "$UPDATE_OUT"
 GITOPS_COMMIT="$(printf '%s\n' "$UPDATE_OUT" | sed -n 's/^GITOPS_COMMIT=//p' | tail -n 1)"
 GITOPS_CHANGED="$(printf '%s\n' "$UPDATE_OUT" | sed -n 's/^GITOPS_CHANGED=//p' | tail -n 1)"
 GITOPS_TARGET_IMAGE="$(printf '%s\n' "$UPDATE_OUT" | sed -n 's/^GITOPS_TARGET_IMAGE=//p' | tail -n 1)"
-[ -n "$GITOPS_COMMIT" ] || die "未能解析 GitOps 提交 SHA"
 TARGET_IMAGE="${GITOPS_TARGET_IMAGE:-$TARGET_IMAGE}"
-log "GitOps commit=$GITOPS_COMMIT changed=${GITOPS_CHANGED:-?} image=$TARGET_IMAGE"
+TARGET_VERSION="${TARGET_IMAGE#agent-whp:}"
+APP_REVISION="$(printf '%s\n' "$UPDATE_OUT" | sed -n 's/^GITOPS_APP_REVISION=//p' | tail -n 1)"
+[ -n "$GITOPS_COMMIT" ] || die "未能解析 GitOps 提交 SHA"
+log "GitOps commit=$GITOPS_COMMIT changed=${GITOPS_CHANGED:-?} version=$TARGET_VERSION image=$TARGET_IMAGE"
 
 load_image_to_kind "$TARGET_IMAGE"
 
@@ -176,10 +196,20 @@ log "检查服务健康接口 $HEALTH_URL ..."
 for i in $(seq 1 60); do
   if health_out="$(curl -fsS --max-time 5 "$HEALTH_URL" 2>/dev/null)"; then
     log "服务健康检查通过：$health_out"
+    mkdir -p "$(dirname "$RESULT_FILE")"
+    cat > "$RESULT_FILE" <<EOF
+ACTION=$ACTION
+VERSION=$TARGET_VERSION
+IMAGE=$TARGET_IMAGE
+GITOPS_COMMIT=$GITOPS_COMMIT
+APP_REVISION=${APP_REVISION:-unknown}
+EOF
     echo "========== 完成 =========="
     echo "ACTION=$ACTION"
+    echo "VERSION=$TARGET_VERSION"
     echo "IMAGE=$TARGET_IMAGE"
     echo "GIT_COMMIT=$GITOPS_COMMIT"
+    echo "APP_REVISION=${APP_REVISION:-unknown}"
     exit 0
   fi
   echo "等待服务上线 [$i/60] ..."

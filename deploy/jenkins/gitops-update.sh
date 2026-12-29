@@ -1,11 +1,12 @@
 #!/bin/sh
 # 在 alpine/git 辅助容器内执行（/gitops 挂载宿主机上的 GitOps 仓库目录）。
-# 修改 agent-whp/deployment.yaml 中的镜像 tag 并提交，供 Argo CD 拉取。
+# 按版本号更新 agent-whp/deployment.yaml（Deployment 名、版本标签/注解、镜像、LGCHAT_VERSION），并提交。
 #
 # 环境变量：
-#   ACTION        deploy | rollback
-#   TARGET_IMAGE  deploy 必填；rollback 留空时自动从 deployment.yaml 历史中取上一版镜像
-#   BUILD_NUMBER  Jenkins 构建号（写入 commit message）
+#   ACTION            deploy | rollback
+#   TARGET_IMAGE      deploy 必填；rollback 留空时自动从 deployment.yaml 历史中取上一版镜像
+#   BUILD_NUMBER      Jenkins 构建号（写入 commit message）
+#   IMAGE_REVISIONS   形如 "ci-7=abc123;ci-8=def456" 的版本→代码提交映射（写入 git-commit 注解）
 set -eu
 
 cd /gitops/agent-whp
@@ -19,6 +20,7 @@ if [ -z "$CURRENT_IMAGE" ]; then
   echo "GITOPS_ERROR=deployment.yaml 中找不到 agent-whp 镜像行"
   exit 1
 fi
+CURRENT_VERSION="${CURRENT_IMAGE#agent-whp:}"
 
 if [ -n "$(git status --porcelain)" ]; then
   echo "GITOPS_ERROR=GitOps 工作区不干净，请先处理以下变更:"
@@ -31,7 +33,6 @@ if [ "$ACTION" = "deploy" ]; then
     echo "GITOPS_ERROR=deploy 需要 TARGET_IMAGE"
     exit 1
   fi
-  MSG="deploy(agent-whp): image ${CURRENT_IMAGE} -> ${TARGET_IMAGE} (build #${BUILD_NUMBER})"
 else
   if [ -z "$TARGET_IMAGE" ]; then
     for commit in $(git log --format=%H -- deployment.yaml); do
@@ -47,19 +48,38 @@ else
     echo "GITOPS_ERROR=GitOps 历史中找不到上一版镜像"
     exit 1
   fi
-  MSG="rollback(agent-whp): image ${CURRENT_IMAGE} -> ${TARGET_IMAGE} (build #${BUILD_NUMBER})"
 fi
 
-if [ "$CURRENT_IMAGE" = "$TARGET_IMAGE" ]; then
+TARGET_VERSION="${TARGET_IMAGE#agent-whp:}"
+
+if [ "$CURRENT_VERSION" = "$TARGET_VERSION" ]; then
   echo "GITOPS_CHANGED=0"
   echo "GITOPS_IMAGE_BEFORE=$CURRENT_IMAGE"
   echo "GITOPS_TARGET_IMAGE=$TARGET_IMAGE"
+  echo "GITOPS_TARGET_VERSION=$TARGET_VERSION"
   echo "GITOPS_COMMIT=$(git rev-parse HEAD)"
   exit 0
 fi
 
-sed -i "s|^\([[:space:]]*image: \)agent-whp:.*$|\1${TARGET_IMAGE}|" deployment.yaml
+# 从镜像版本映射里找到该版本对应的代码 commit
+APP_REVISION="${APP_REVISION:-}"
+if [ -z "$APP_REVISION" ] || [ "$APP_REVISION" = "unknown" ]; then
+  if [ -n "${IMAGE_REVISIONS:-}" ]; then
+    APP_REVISION="$(printf '%s\n' "$IMAGE_REVISIONS" | tr ';' '\n' | sed -n "s/^${TARGET_VERSION}=//p" | head -n 1)"
+  fi
+fi
+[ -n "$APP_REVISION" ] || APP_REVISION="unknown"
+
+# 版本号同时出现在 Deployment 名、selector/label、注解、镜像 tag、LGCHAT_VERSION 中，统一替换
+sed -i "s|${CURRENT_VERSION}|${TARGET_VERSION}|g" deployment.yaml
+sed -i "s|^\([[:space:]]*agent-whp/git-commit:\).*$|\1 ${APP_REVISION}|" deployment.yaml
 git add deployment.yaml
+
+if [ "$ACTION" = "deploy" ]; then
+  MSG="deploy(agent-whp): version ${CURRENT_VERSION} -> ${TARGET_VERSION} (build #${BUILD_NUMBER})"
+else
+  MSG="rollback(agent-whp): version ${CURRENT_VERSION} -> ${TARGET_VERSION} (build #${BUILD_NUMBER})"
+fi
 
 GIT_AUTHOR_NAME="Jenkins CD" GIT_AUTHOR_EMAIL="jenkins-cd@agent-whp.local" \
 GIT_COMMITTER_NAME="Jenkins CD" GIT_COMMITTER_EMAIL="jenkins-cd@agent-whp.local" \
@@ -68,4 +88,6 @@ git commit -m "$MSG" >/dev/null
 echo "GITOPS_CHANGED=1"
 echo "GITOPS_IMAGE_BEFORE=$CURRENT_IMAGE"
 echo "GITOPS_TARGET_IMAGE=$TARGET_IMAGE"
+echo "GITOPS_TARGET_VERSION=$TARGET_VERSION"
+echo "GITOPS_APP_REVISION=$APP_REVISION"
 echo "GITOPS_COMMIT=$(git rev-parse HEAD)"

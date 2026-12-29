@@ -1,11 +1,18 @@
 FROM python:3.13-slim
 
+ARG APP_VERSION=dev
+ARG APP_REVISION=unknown
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONIOENCODING=utf-8 \
-    TZ=Asia/Shanghai
+    TZ=Asia/Shanghai \
+    LGCHAT_VERSION=${APP_VERSION}
+
+LABEL org.opencontainers.image.version="${APP_VERSION}" \
+      org.opencontainers.image.revision="${APP_REVISION}"
 
 WORKDIR /app
 

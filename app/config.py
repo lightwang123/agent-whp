@@ -72,6 +72,10 @@ def cors_origins() -> list[str]:
     return [o.strip() for o in raw.split(",") if o.strip()] or ["*"]
 
 
+def app_version() -> str:
+    return os.environ.get("LGCHAT_VERSION") or os.environ.get("APP_VERSION") or "dev"
+
+
 def database_url() -> str:
     explicit = os.environ.get("LGCHAT_DATABASE_URL") or os.environ.get("DATABASE_URL")
     if explicit:

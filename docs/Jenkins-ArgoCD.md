@@ -68,7 +68,7 @@ docker build --build-arg APP_VERSION=ci-<N> --build-arg APP_REVISION=<git commit
 ```
 
 - 构建显示名/描述自动带上版本号、镜像 tag、commit；
-- 构建完成后不自动触碰集群，等待人工在 `agent-whp-cd` 中发布。
+- 构建完成后**不会自动触碰 GitOps 仓库、Argo CD 或 Kubernetes 集群**，只打印提示，必须由人工通过 `agent-whp-cd` 或 HTTP 接口触发部署。
 
 ### 3.2 `agent-whp-cd`（手动发布/回滚）
 
@@ -89,6 +89,10 @@ docker build --build-arg APP_VERSION=ci-<N> --build-arg APP_REVISION=<git commit
 
 ## 4. 手动更新到 Argo CD
 
+> `agent-whp-ci` 只负责编译与构建镜像，**不会自动触发** `agent-whp-cd`、不会改 GitOps、不会同步 Argo CD。部署只能通过下面的人工入口（Jenkins 页面或 HTTP 接口）触发。
+
+### 4.1 Jenkins 页面操作
+
 1. Jenkins 打开 `agent-whp-ci` → Build Now，等待成功（构建号 `N`，例如 8 → 版本 `ci-8`）。
 2. Jenkins 打开 `agent-whp-cd` → **Build with Parameters**：
    - `ACTION=deploy`
@@ -99,6 +103,40 @@ docker build --build-arg APP_VERSION=ci-<N> --build-arg APP_REVISION=<git commit
    - `GitOps commit=<sha> version=ci-8 image=agent-whp:ci-8`
    - `Argo CD 已同步到 ... 且应用 Healthy`
    - `服务健康检查通过：{"status":"ok","version":"ci-8",...}`
+
+### 4.2 手动更新 HTTP 接口（Jenkins Remote API）
+
+认证方式：Jenkins 用户 **API Token**（Jenkins 右上角用户名 → Configure / 设置 → API Token → Add new Token）。使用 Basic Auth：`-u <用户名>:<API_TOKEN>`。
+
+```bash
+# 手动更新到指定版本（ci-8）；VERSION=latest 表示 Docker 主机上最新的 agent-whp:ci-N
+curl -u admin:<API_TOKEN> -X POST \
+  "http://127.0.0.1:18090/job/agent-whp-cd/buildWithParameters?ACTION=deploy&VERSION=ci-8"
+
+# 手动更新到最新构建
+curl -u admin:<API_TOKEN> -X POST \
+  "http://127.0.0.1:18090/job/agent-whp-cd/buildWithParameters?ACTION=deploy&VERSION=latest"
+
+# 手动回滚（ROLLBACK_VERSION 留空 = 自动取 GitOps 上一版；也可指定 ci-7）
+curl -u admin:<API_TOKEN> -X POST \
+  "http://127.0.0.1:18090/job/agent-whp-cd/buildWithParameters?ACTION=rollback&ROLLBACK_VERSION="
+
+# 查询最近一次 CD 构建状态
+curl -u admin:<API_TOKEN> \
+  "http://127.0.0.1:18090/job/agent-whp-cd/lastBuild/api/json?tree=number,building,result,displayName,description"
+```
+
+- 触发成功返回 `201 Created` 与 `Location: .../queue/item/<id>/`；
+- 接口只负责排队触发构建，作业仍会停在 `Manual Approval`；管理员在
+  `http://127.0.0.1:18090/job/agent-whp-cd/<构建号>/input/` 点击「确认并继续」后才会修改 GitOps 仓库并同步 Argo CD；
+- 也可使用仓库自带脚本调用接口：
+
+```bash
+export JENKINS_API_TOKEN=<API_TOKEN>
+bash deploy/jenkins/trigger-cd.sh deploy latest     # 发布最新构建
+bash deploy/jenkins/trigger-cd.sh deploy ci-8      # 发布指定版本
+bash deploy/jenkins/trigger-cd.sh rollback         # 回滚到上一版
+```
 
 Argo CD UI 中可以看到 Deployment `agent-whp-ci-8`、副本 `agent-whp-ci-8-<hash>-<rand>`、版本标签 `app.kubernetes.io/version: ci-8`、2 个副本 Healthy。
 

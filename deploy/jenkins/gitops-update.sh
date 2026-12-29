@@ -52,15 +52,6 @@ fi
 
 TARGET_VERSION="${TARGET_IMAGE#agent-whp:}"
 
-if [ "$CURRENT_VERSION" = "$TARGET_VERSION" ]; then
-  echo "GITOPS_CHANGED=0"
-  echo "GITOPS_IMAGE_BEFORE=$CURRENT_IMAGE"
-  echo "GITOPS_TARGET_IMAGE=$TARGET_IMAGE"
-  echo "GITOPS_TARGET_VERSION=$TARGET_VERSION"
-  echo "GITOPS_COMMIT=$(git rev-parse HEAD)"
-  exit 0
-fi
-
 # 从镜像版本映射里找到该版本对应的代码 commit
 APP_REVISION="${APP_REVISION:-}"
 if [ -z "$APP_REVISION" ] || [ "$APP_REVISION" = "unknown" ]; then
@@ -69,6 +60,19 @@ if [ -z "$APP_REVISION" ] || [ "$APP_REVISION" = "unknown" ]; then
   fi
 fi
 [ -n "$APP_REVISION" ] || APP_REVISION="unknown"
+
+if [ "$CURRENT_VERSION" = "$TARGET_VERSION" ]; then
+  # 确保标签指向包含该版本清单的最新提交
+  git tag -f "$TARGET_VERSION" HEAD >/dev/null
+  echo "GITOPS_CHANGED=0"
+  echo "GITOPS_IMAGE_BEFORE=$CURRENT_IMAGE"
+  echo "GITOPS_TARGET_IMAGE=$TARGET_IMAGE"
+  echo "GITOPS_TARGET_VERSION=$TARGET_VERSION"
+  echo "GITOPS_TAG=$TARGET_VERSION"
+  echo "GITOPS_APP_REVISION=$APP_REVISION"
+  echo "GITOPS_COMMIT=$(git rev-parse HEAD)"
+  exit 0
+fi
 
 # 版本号同时出现在 Deployment 名、selector/label、注解、镜像 tag、LGCHAT_VERSION 中，统一替换
 sed -i "s|${CURRENT_VERSION}|${TARGET_VERSION}|g" deployment.yaml
@@ -84,10 +88,13 @@ fi
 GIT_AUTHOR_NAME="Jenkins CD" GIT_AUTHOR_EMAIL="jenkins-cd@agent-whp.local" \
 GIT_COMMITTER_NAME="Jenkins CD" GIT_COMMITTER_EMAIL="jenkins-cd@agent-whp.local" \
 git commit -m "$MSG" >/dev/null
+# 为版本打 GitOps tag（Argo CD Application 的 targetRevision 指向它，页面即显示 Synced to ci-N）
+git tag -f "$TARGET_VERSION" HEAD >/dev/null
 
 echo "GITOPS_CHANGED=1"
 echo "GITOPS_IMAGE_BEFORE=$CURRENT_IMAGE"
 echo "GITOPS_TARGET_IMAGE=$TARGET_IMAGE"
 echo "GITOPS_TARGET_VERSION=$TARGET_VERSION"
+echo "GITOPS_TAG=$TARGET_VERSION"
 echo "GITOPS_APP_REVISION=$APP_REVISION"
 echo "GITOPS_COMMIT=$(git rev-parse HEAD)"

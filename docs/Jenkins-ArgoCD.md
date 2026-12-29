@@ -36,12 +36,22 @@ Jenkins agent-whp-ci（CI：检查 + docker build，version=ci-<BUILD_NUMBER>）
    （60 分钟未确认自动中止；确认前不会修改 GitOps 仓库、不会同步 Argo CD）
 1. 将镜像 docker save | ctr images import 到 kind 节点 argocd-demo-control-plane
 2. 通过 alpine/git 辅助容器挂载 GitOps 仓库（宿主机 C:\agent-whp-gitops → D:\AI学习\k8s\git），
-   按版本号更新 deployment.yaml（Deployment 名、标签/注解、镜像、LGCHAT_VERSION）并提交
-3. 调用 Argo CD API：刷新仓库 → sync → 轮询同步到新 commit 且 Healthy
-4. 轮询 NodePort 健康接口 http://host.docker.internal:18081/api/health，返回 version 与当前版本一致
+   按版本号更新 deployment.yaml（Deployment 名、标签/注解、镜像、LGCHAT_VERSION）并提交，
+   同时打 GitOps 版本标签（tag）`ci-N`
+3. 更新 Argo CD Application：把 `targetRevision` 指向版本 tag `ci-N`，并写入
+   `spec.info`（service-version / image / app-commit / gitops-commit）与 `agent-whp/*` 注解/标签
+4. 调用 Argo CD API：刷新仓库 → sync → 轮询同步到新 commit 且 Healthy
+5. 轮询 NodePort 健康接口 http://host.docker.internal:18081/api/health，返回 version 与当前版本一致
 ```
 
-- GitOps 仓库：`git://git-server:9418/agent-whp`（Argo CD Application `agent-whp` 监听 `main`，自动同步 + selfHeal + PruneLast）
+**在 Argo CD 页面确认版本**：
+
+- 顶部 SYNC STATUS 直接显示 `Synced to ci-N (<gitops commit>)`（`targetRevision` 即版本 tag）；
+- 应用 DETAILS → SUMMARY 显示 `IMAGES: agent-whp:ci-N` 与 `INFO: service-version=ci-N、image、app-commit、gitops-commit`；
+- 资源树显示 `deploy agent-whp-ci-N` → `rs agent-whp-ci-N-<hash>` → `pod agent-whp-ci-N-<hash>-<随机>`，Pod 带标签 `app.kubernetes.io/version=ci-N` 与注解 `agent-whp/version=ci-N`；
+- 服务健康接口 `GET http://127.0.0.1:18081/api/health` 返回 `"version":"ci-N"`。
+
+- GitOps 仓库：`git://git-server:9418/agent-whp`（Argo CD Application `agent-whp` 自动同步 + selfHeal + PruneLast；`targetRevision` 由 CD 脚本指向版本 tag `ci-N`）
 - Argo CD UI：<http://127.0.0.1:18080/applications/argocd/agent-whp>
 - 服务入口（NodePort 30081 → 宿主机 18081）：<http://127.0.0.1:18081/api/health>
 - Jenkins：<http://127.0.0.1:18090>（`admin` / `admin123`）

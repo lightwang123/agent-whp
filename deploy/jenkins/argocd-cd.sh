@@ -148,10 +148,48 @@ get_app() {
   curl -fsS -H "Authorization: Bearer $TOKEN" "$ARGOCD_URL/api/v1/applications/$ARGOCD_APP"
 }
 
+log "更新 Argo CD Application 版本信息（targetRevision=$TARGET_VERSION）..."
+app_json="$(get_app)"
+app_payload="$(printf '%s' "$app_json" | "$JQ" \
+  --arg ver "$TARGET_VERSION" \
+  --arg img "$TARGET_IMAGE" \
+  --arg apprev "${APP_REVISION:-unknown}" \
+  --arg gcommit "$GITOPS_COMMIT" \
+  '{
+     metadata: {
+       name: .metadata.name,
+       namespace: .metadata.namespace,
+       resourceVersion: .metadata.resourceVersion,
+       labels: ((.metadata.labels // {}) + {"app.kubernetes.io/version": $ver}),
+       annotations: ((.metadata.annotations // {}) + {
+         "agent-whp/version": $ver,
+         "agent-whp/image": $img,
+         "agent-whp/app-commit": $apprev,
+         "agent-whp/gitops-commit": $gcommit
+       })
+     },
+     spec: (.spec + {
+       source: (.spec.source + {targetRevision: $ver}),
+       info: [
+         {name: "service-version", value: $ver},
+         {name: "image", value: $img},
+         {name: "app-commit", value: $apprev},
+         {name: "gitops-commit", value: $gcommit}
+       ]
+     })
+   }')"
+put_resp="$(mktemp)"
+put_code="$(curl -s -o "$put_resp" -w '%{http_code}' -X PUT \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d "$app_payload" "$ARGOCD_URL/api/v1/applications/$ARGOCD_APP")"
+echo "==> update application HTTP=$put_code $(head -c 200 "$put_resp" | tr '\n' ' ')"
+rm -f "$put_resp"
+[ "$put_code" = "200" ] || die "更新 Argo CD Application 失败（HTTP $put_code）"
+
 log "刷新 Argo CD 仓库缓存 ..."
 curl -s -o /dev/null -H "Authorization: Bearer $TOKEN" \
   "$ARGOCD_URL/api/v1/applications/$ARGOCD_APP?refresh=normal" || true
-sleep 2
+sleep 3
 
 sync_body="$("$JQ" -n '{prune:true}')"
 for attempt in 1 2 3; do

@@ -28,10 +28,12 @@ Pod 模板哈希由 Pod 模板内容计算，镜像/标签不变时哈希不变�
 
 ```
 Jenkins agent-whp-ci（CI：检查 + docker build，version=ci-<BUILD_NUMBER>）
-   └─ 产出镜像 agent-whp:ci-<N>（Docker 主机，带 version/revision 标签）
+   └─ 产出镜像 agent-whp:ci-<N>（Docker 主机，带 version/revision 标签；不会自动触碰集群）
           │
-          │  Jenkins agent-whp-cd（手动触发，参数化：ACTION / VERSION / ROLLBACK_VERSION）
+          │  人工在 Jenkins 触发 agent-whp-cd（参数化：ACTION / VERSION / ROLLBACK_VERSION）
           ▼
+0. 进入 Manual Approval 阶段暂停，等待管理员在 Jenkins 页面点击「确认并继续」
+   （60 分钟未确认自动中止；确认前不会修改 GitOps 仓库、不会同步 Argo CD）
 1. 将镜像 docker save | ctr images import 到 kind 节点 argocd-demo-control-plane
 2. 通过 alpine/git 辅助容器挂载 GitOps 仓库（宿主机 C:\agent-whp-gitops → D:\AI学习\k8s\git），
    按版本号更新 deployment.yaml（Deployment 名、标签/注解、镜像、LGCHAT_VERSION）并提交
@@ -82,7 +84,8 @@ docker build --build-arg APP_VERSION=ci-<N> --build-arg APP_REVISION=<git commit
    - `ACTION=deploy`
    - `VERSION=latest`（取最新构建）或指定 `ci-8`
    - 点击 Build。
-3. 等待流水线完成，按日志确认：
+3. **人工确认（必须）**：作业会停在 `Manual Approval` 阶段（构建描述显示“等待人工确认”，页面进入 `Paused for Input`）。管理员在 Jenkins 打开该次构建的 `input` 页面，点击 **「确认并继续」** 后才会真正修改 GitOps 仓库并同步 Argo CD；点击 `Abort` 则取消发布且不改动任何环境。
+4. 等待流水线完成，按日志确认：
    - `GitOps commit=<sha> version=ci-8 image=agent-whp:ci-8`
    - `Argo CD 已同步到 ... 且应用 Healthy`
    - `服务健康检查通过：{"status":"ok","version":"ci-8",...}`
@@ -95,7 +98,8 @@ Argo CD UI 中可以看到 Deployment `agent-whp-ci-8`、副本 `agent-whp-ci-8-
    - `ACTION=rollback`
    - `ROLLBACK_VERSION` 留空（自动回滚到 GitOps 历史上一版版本）或指定目标，例如 `ci-7`
    - 点击 Build。
-2. 脚本会提交一条 `rollback(agent-whp): version X -> Y` 的 GitOps commit，Deployment 名、标签、镜像、`LGCHAT_VERSION` 一起回到 `ci-Y`；等待 Argo CD 同步 Healthy 与健康检查通过。
+2. 同样需要在 `Manual Approval` 阶段由管理员点击 **「确认并继续」**，确认后才会提交回滚 commit 并同步 Argo CD。
+3. 脚本会提交一条 `rollback(agent-whp): version X -> Y` 的 GitOps commit，Deployment 名、标签、镜像、`LGCHAT_VERSION` 一起回到 `ci-Y`；等待 Argo CD 同步 Healthy 与健康检查通过。
 
 > 回滚通过 GitOps 提交实现（而不是直接改集群），Argo CD 历史记录与 Git 历史保持可追溯；再次执行 `deploy` 即可重新升级。
 

@@ -1,19 +1,20 @@
 # Jenkins → Argo CD 部署与回滚说明
 
-本文说明如何把 Jenkins 编译好的 `agent-whp` 镜像手动更新到 Argo CD 的 `agent-whp` 应用，以及如何回滚；同时说明版本号（`ci-N`）在 Jenkins、Docker 镜像、GitOps 清单、Kubernetes 资源与健康接口中的对齐方式。
+本文说明如何按 Git tag 编译 `agent-whp`，把 Jenkins 编译好的镜像手动更新到 Argo CD 的 `agent-whp` 应用，以及如何回滚；同时说明版本号（`v1.2.0`）在 Jenkins、Docker 镜像、GitOps 清单、Kubernetes 资源与健康接口中的对齐方式。
 
 ## 1. 版本号约定与对齐
 
-统一版本号：`ci-<Jenkins CI 构建号>`，例如 `ci-8`。
+版本号来源：**Git tag**（语义化版本，例如 `v1.2.0`）。Jenkins CI 只拉取指定 tag 的代码进行编译检查与镜像构建，不再使用 `ci-构建号` 作为版本（旧 `ci-N` 镜像仍兼容手动更新/回滚）。
 
 | 位置 | 形式 |
 | --- | --- |
-| Jenkins CI 构建 | 构建号 `N`；显示名 `#N · ci-N · <commit短sha>`；描述 `version=ci-N image=agent-whp:ci-N commit=<全sha>` |
-| Docker 镜像 | `agent-whp:ci-N`；镜像标签 `org.opencontainers.image.version=ci-N`、`org.opencontainers.image.revision=<git commit>` |
-| GitOps 清单 `deployment.yaml` | `metadata.name: agent-whp-ci-N`、`app.kubernetes.io/version: ci-N`、`image: agent-whp:ci-N`、`LGCHAT_VERSION: ci-N`、注解 `agent-whp/version` / `agent-whp/git-commit` |
-| Kubernetes 资源 | Deployment `agent-whp-ci-N` → ReplicaSet `agent-whp-ci-N-<pod-template-hash>` → Pod `agent-whp-ci-N-<pod-template-hash>-<随机后缀>` |
-| 应用健康接口 | `GET /api/health` 返回 `{"status":"ok","version":"ci-N","checks":{...}}` |
-| Jenkins CD 构建 | 显示名 `#M · deploy ci-N` / `#M · rollback ci-N`；描述 `version=ci-N image=agent-whp:ci-N appCommit=<sha> gitopsCommit=<sha>` |
+| Git 仓库 tag | `git tag v1.2.0 && git push origin v1.2.0` |
+| Jenkins CI 构建 | 参数 `TAG`（默认 `latest`=远端最新 `v*` tag，也可指定 `v1.2.0`）；只检出 `refs/tags/<TAG>`；显示名 `#N · v1.2.0 · <commit短sha>`；描述 `version=v1.2.0 tag=v1.2.0 image=agent-whp:v1.2.0 commit=<全sha>` |
+| Docker 镜像 | `agent-whp:v1.2.0`；镜像标签 `org.opencontainers.image.version=v1.2.0`、`org.opencontainers.image.revision=<git commit>` |
+| GitOps 清单 `deployment.yaml` | `metadata.name: agent-whp-v1-2-0`（点号按 DNS label 规范换成 `-`）、`app.kubernetes.io/version: v1.2.0`、`image: agent-whp:v1.2.0`、`LGCHAT_VERSION: v1.2.0`、注解 `agent-whp/version` / `agent-whp/git-commit`；GitOps 版本 tag：`v1.2.0` |
+| Kubernetes 资源 | Deployment `agent-whp-v1-2-0` → ReplicaSet `agent-whp-v1-2-0-<pod-template-hash>` → Pod `agent-whp-v1-2-0-<pod-template-hash>-<随机后缀>` |
+| 应用健康接口 | `GET /api/health` 返回 `{"status":"ok","version":"v1.2.0","checks":{...}}` |
+| Jenkins CD 构建 | 显示名 `#M · deploy v1.2.0` / `#M · rollback ...`；描述 `version=v1.2.0 image=agent-whp:v1.2.0 appCommit=<sha> gitopsCommit=<sha>` |
 
 **关于 Pod 名称**：Kubernetes 中 Deployment 创建的 Pod 名称由
 `<Deployment名>-<ReplicaSet的pod-template-hash>-<5位随机后缀>` 组成，后两段由控制器生成、无法自定义。
@@ -27,8 +28,10 @@ Pod 模板哈希由 Pod 模板内容计算，镜像/标签不变时哈希不变�
 ## 2. 流程概览
 
 ```
-Jenkins agent-whp-ci（CI：检查 + docker build，version=ci-<BUILD_NUMBER>）
-   └─ 产出镜像 agent-whp:ci-<N>（Docker 主机，带 version/revision 标签；不会自动触碰集群）
+Git 仓库 tag（v1.2.0）
+   │
+Jenkins agent-whp-ci（只检出 refs/tags/<TAG> + 编译检查 + docker build）
+   └─ 产出镜像 agent-whp:v1.2.0（带 version/revision 标签；不会自动触碰集群）
           │
           │  人工在 Jenkins 触发 agent-whp-cd（参数化：ACTION / VERSION / ROLLBACK_VERSION）
           ▼
@@ -36,9 +39,9 @@ Jenkins agent-whp-ci（CI：检查 + docker build，version=ci-<BUILD_NUMBER>）
    （60 分钟未确认自动中止；确认前不会修改 GitOps 仓库、不会同步 Argo CD）
 1. 将镜像 docker save | ctr images import 到 kind 节点 argocd-demo-control-plane
 2. 通过 alpine/git 辅助容器挂载 GitOps 仓库（宿主机 C:\agent-whp-gitops → D:\AI学习\k8s\git），
-   按版本号更新 deployment.yaml（Deployment 名、标签/注解、镜像、LGCHAT_VERSION）并提交，
-   同时打 GitOps 版本标签（tag）`ci-N`
-3. 更新 Argo CD Application：把 `targetRevision` 指向版本 tag `ci-N`，并写入
+   按版本号更新 deployment.yaml（Deployment 名 agent-whp-v1-2-0、标签/注解、镜像、LGCHAT_VERSION）并提交，
+   同时打 GitOps 版本标签（tag）`v1.2.0`
+3. 更新 Argo CD Application：把 `targetRevision` 指向版本 tag `v1.2.0`，并写入
    `spec.info`（service-version / image / app-commit / gitops-commit）与 `agent-whp/*` 注解/标签
 4. 调用 Argo CD API：刷新仓库 → sync → 轮询同步到新 commit 且 Healthy
 5. 轮询 NodePort 健康接口 http://host.docker.internal:18081/api/health，返回 version 与当前版本一致
@@ -58,16 +61,16 @@ Jenkins agent-whp-ci（CI：检查 + docker build，version=ci-<BUILD_NUMBER>）
 
 ## 3. Jenkins 作业
 
-### 3.1 `agent-whp-ci`（CI 构建）
+### 3.1 `agent-whp-ci`（按 tag 的 CI 构建）
 
-Checkout GitHub main → `compileall` + `import` 检查 → `docker build`：
+参数：`TAG`（默认 `latest`=远端最新 `v*` tag，也可以填 `v1.2.0`）。流水线先解析并校验 tag，再只检出 `refs/tags/<TAG>` 的代码，执行 `compileall` + `import` 检查后 `docker build`：
 
 ```bash
-docker build --build-arg APP_VERSION=ci-<N> --build-arg APP_REVISION=<git commit> \
-  -t agent-whp:ci-<N> -t agent-whp:ci .
+docker build --build-arg APP_VERSION=v1.2.0 --build-arg APP_REVISION=<git commit> \
+  -t agent-whp:v1.2.0 -t agent-whp:ci .
 ```
 
-- 构建显示名/描述自动带上版本号、镜像 tag、commit；
+- 构建显示名/描述自动带上 tag 版本号、镜像 tag、commit；
 - 构建完成后**不会自动触碰 GitOps 仓库、Argo CD 或 Kubernetes 集群**，只打印提示，必须由人工通过 `agent-whp-cd` 或 HTTP 接口触发部署。
 
 ### 3.2 `agent-whp-cd`（手动发布/回滚）
@@ -77,7 +80,7 @@ docker build --build-arg APP_VERSION=ci-<N> --build-arg APP_REVISION=<git commit
 | 参数 | 说明 |
 | --- | --- |
 | `ACTION` | `deploy`（默认）：把指定版本更新到 Argo CD；`rollback`：回滚到上一版 |
-| `VERSION` | 仅 `deploy` 使用：`latest`（默认，取 Docker 主机上最大的 `agent-whp:ci-<N>`）、`ci-8` 或 `agent-whp:ci-8` |
+| `VERSION` | 仅 `deploy` 使用：`latest`（默认，优先取 Docker 主机上最高语义化版本 tag 如 `v1.2.0`，无 `v*` 时兼容旧的 `agent-whp:ci-<N>`）、`v1.2.0`、`ci-9` 或完整镜像名 |
 | `ROLLBACK_VERSION` | 仅 `rollback` 使用：目标版本号；留空则从 GitOps 仓库 `deployment.yaml` 历史中查找上一版版本 |
 
 作业依赖的 Jenkins 凭据：Secret Text `argocd-admin-password`（Argo CD admin 密码，来自集群 Secret `argocd-initial-admin-secret`）。
@@ -89,37 +92,37 @@ docker build --build-arg APP_VERSION=ci-<N> --build-arg APP_REVISION=<git commit
 
 ## 4. 手动更新到 Argo CD
 
-> 注意：如果 `VERSION` 与 GitOps 当前版本相同（例如当前已是 `ci-8` 又部署 `ci-8`），脚本会输出 `GITOPS_CHANGED=0`，不会产生新提交或滚动更新，只会刷新 Argo CD Application 并同步状态。要看到版本变更，请先用 `agent-whp-ci` 构建新的 `ci-N`，或使用 `VERSION=latest` / 回滚到其他版本。
+> 注意：如果 `VERSION` 与 GitOps 当前版本相同（例如当前已是 `v1.2.0` 又部署 `v1.2.0`），脚本会输出 `GITOPS_CHANGED=0`，不会产生新提交或滚动更新，只会刷新 Argo CD Application 并同步状态。要看到版本变更，请创建/推送新的 Git tag，用 `agent-whp-ci` 按新 tag 构建，再部署；或回滚到其他版本。
 
-> `agent-whp-ci` 只负责编译与构建镜像，**不会自动触发** `agent-whp-cd`、不会改 GitOps、不会同步 Argo CD。部署只能通过下面的人工入口（Jenkins 页面或 HTTP 接口）触发。
+> `agent-whp-ci` 只负责按 tag 编译与构建镜像，**不会自动触发** `agent-whp-cd`、不会改 GitOps、不会同步 Argo CD。部署只能通过下面的人工入口（Jenkins 页面或 HTTP 接口）触发。
 
 ### 4.1 Jenkins 页面操作
 
-1. Jenkins 打开 `agent-whp-ci` → Build Now，等待成功（构建号 `N`，例如 8 → 版本 `ci-8`）。
+1. Jenkins 打开 `agent-whp-ci` → **Build with Parameters**，填 `TAG`（如 `v1.2.0`，留 `latest` 取远端最新 `v*` tag），点击 Build，等待成功。
 2. Jenkins 打开 `agent-whp-cd` → **Build with Parameters**：
    - `ACTION=deploy`
-   - `VERSION=latest`（取最新构建）或指定 `ci-8`
+   - `VERSION=latest`（取最新 tag 版本）或指定 `v1.2.0`
    - 点击 Build。
 3. **人工确认（必须）**：作业会停在 `Manual Approval` 阶段（构建描述显示“等待人工确认”，页面进入 `Paused for Input`）。管理员在 Jenkins 打开该次构建的 `input` 页面，点击 **「确认并继续」** 后才会真正修改 GitOps 仓库并同步 Argo CD；点击 `Abort` 则取消发布且不改动任何环境。
 4. 等待流水线完成，按日志确认：
-   - `GitOps commit=<sha> version=ci-8 image=agent-whp:ci-8`
+   - `GitOps commit=<sha> version=v1.2.0 image=agent-whp:v1.2.0`
    - `Argo CD 已同步到 ... 且应用 Healthy`
-   - `服务健康检查通过：{"status":"ok","version":"ci-8",...}`
+   - `服务健康检查通过：{"status":"ok","version":"v1.2.0",...}`
 
 ### 4.2 手动更新 HTTP 接口（Jenkins Remote API）
 
 认证方式：Jenkins 用户 **API Token**（Jenkins 右上角用户名 → Configure / 设置 → API Token → Add new Token）。使用 Basic Auth：`-u <用户名>:<API_TOKEN>`。
 
 ```bash
-# 手动更新到指定版本（ci-8）；VERSION=latest 表示 Docker 主机上最新的 agent-whp:ci-N
+# 手动更新到指定版本（v1.2.0）；VERSION=latest 表示 Docker 主机上最新 v* tag（兼容 ci-N）
 curl -u admin:<API_TOKEN> -X POST \
-  "http://127.0.0.1:18090/job/agent-whp-cd/buildWithParameters?ACTION=deploy&VERSION=ci-8"
+  "http://127.0.0.1:18090/job/agent-whp-cd/buildWithParameters?ACTION=deploy&VERSION=v1.2.0"
 
-# 手动更新到最新构建
+# 手动更新到最新 tag 版本
 curl -u admin:<API_TOKEN> -X POST \
   "http://127.0.0.1:18090/job/agent-whp-cd/buildWithParameters?ACTION=deploy&VERSION=latest"
 
-# 手动回滚（ROLLBACK_VERSION 留空 = 自动取 GitOps 上一版；也可指定 ci-7）
+# 手动回滚（ROLLBACK_VERSION 留空 = 自动取 GitOps 上一版；也可指定目标版本）
 curl -u admin:<API_TOKEN> -X POST \
   "http://127.0.0.1:18090/job/agent-whp-cd/buildWithParameters?ACTION=rollback&ROLLBACK_VERSION="
 
@@ -135,21 +138,21 @@ curl -u admin:<API_TOKEN> \
 
 ```bash
 export JENKINS_API_TOKEN=<API_TOKEN>
-bash deploy/jenkins/trigger-cd.sh deploy latest     # 发布最新构建
-bash deploy/jenkins/trigger-cd.sh deploy ci-8      # 发布指定版本
+bash deploy/jenkins/trigger-cd.sh deploy latest     # 发布最新 tag 版本
+bash deploy/jenkins/trigger-cd.sh deploy v1.2.0    # 发布指定 tag 版本
 bash deploy/jenkins/trigger-cd.sh rollback         # 回滚到上一版
 ```
 
-Argo CD UI 中可以看到 Deployment `agent-whp-ci-8`、副本 `agent-whp-ci-8-<hash>-<rand>`、版本标签 `app.kubernetes.io/version: ci-8`、2 个副本 Healthy。
+Argo CD UI 中可以看到 Deployment `agent-whp-v1-2-0`、副本 `agent-whp-v1-2-0-<hash>-<rand>`、版本标签 `app.kubernetes.io/version: v1.2.0`、2 个副本 Healthy。
 
 ## 5. 回滚
 
 1. Jenkins 打开 `agent-whp-cd` → **Build with Parameters**：
    - `ACTION=rollback`
-   - `ROLLBACK_VERSION` 留空（自动回滚到 GitOps 历史上一版版本）或指定目标，例如 `ci-7`
+   - `ROLLBACK_VERSION` 留空（自动回滚到 GitOps 历史上一版版本）或指定目标，例如 `v1.1.0` / `ci-9`
    - 点击 Build。
 2. 同样需要在 `Manual Approval` 阶段由管理员点击 **「确认并继续」**，确认后才会提交回滚 commit 并同步 Argo CD。
-3. 脚本会提交一条 `rollback(agent-whp): version X -> Y` 的 GitOps commit，Deployment 名、标签、镜像、`LGCHAT_VERSION` 一起回到 `ci-Y`；等待 Argo CD 同步 Healthy 与健康检查通过。
+3. 脚本会提交一条 `rollback(agent-whp): version X -> Y` 的 GitOps commit，Deployment 名、标签、镜像、`LGCHAT_VERSION` 一起回到目标版本；等待 Argo CD 同步 Healthy 与健康检查通过。
 
 > 回滚通过 GitOps 提交实现（而不是直接改集群），Argo CD 历史记录与 Git 历史保持可追溯；再次执行 `deploy` 即可重新升级。
 

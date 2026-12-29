@@ -50,12 +50,16 @@ resolve_image() {
   local raw="${1:-}" tag
   case "$raw" in
     ""|latest)
-      tag="$(docker images --format '{{.Tag}}' agent-whp \
-        | grep -E '^ci-[0-9]+$' \
-        | awk -F- '{print $2 "\t" $0}' \
-        | sort -n \
-        | tail -n 1 | cut -f2)"
-      [ -n "$tag" ] || die "Docker 主机上没有 agent-whp:ci-<构建号> 镜像，请先运行 agent-whp-ci 构建"
+      # 优先取最高语义化版本 tag（如 v1.2.0）；没有时回退到旧的 ci-<构建号> 镜像
+      tag="$(docker images --format '{{.Tag}}' agent-whp | grep -E '^v[0-9]+\.[0-9]+' | sort -V | tail -n 1)"
+      if [ -z "$tag" ]; then
+        tag="$(docker images --format '{{.Tag}}' agent-whp \
+          | grep -E '^ci-[0-9]+$' \
+          | awk -F- '{print $2 "\t" $0}' \
+          | sort -n \
+          | tail -n 1 | cut -f2)"
+      fi
+      [ -n "$tag" ] || die "Docker 主机上没有找到 agent-whp 的版本镜像（v* 或 ci-*），请先运行 agent-whp-ci 构建"
       echo "agent-whp:${tag}"
       ;;
     agent-whp:*) echo "$raw" ;;
@@ -63,11 +67,14 @@ resolve_image() {
   esac
 }
 
-# 所有 agent-whp:ci-N 镜像的版本→代码 commit 映射（来自镜像 org.opencontainers.image.revision 标签）
+# 所有 agent-whp 版本镜像（v* 或 ci-N）的版本→代码 commit 映射（来自镜像 org.opencontainers.image.revision 标签）
 build_revision_map() {
   local map="" tag img rev
   for tag in $(docker images --format '{{.Tag}}' agent-whp | sort -u); do
-    case "$tag" in ci-[0-9]*) ;; *) continue ;; esac
+    case "$tag" in
+      ci-[0-9]*|v[0-9]*) ;;
+      *) continue ;;
+    esac
     img="agent-whp:${tag}"
     rev="$(docker image inspect "$img" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' 2>/dev/null || true)"
     case "$rev" in ""|"<no value>") continue ;; esac

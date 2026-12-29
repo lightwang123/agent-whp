@@ -51,6 +51,8 @@ else
 fi
 
 TARGET_VERSION="${TARGET_IMAGE#agent-whp:}"
+CURRENT_NAME_VERSION="$(printf '%s' "$CURRENT_VERSION" | tr '.' '-')"
+TARGET_NAME_VERSION="$(printf '%s' "$TARGET_VERSION" | tr '.' '-')"
 
 # 从镜像版本映射里找到该版本对应的代码 commit
 APP_REVISION="${APP_REVISION:-}"
@@ -74,7 +76,9 @@ if [ "$CURRENT_VERSION" = "$TARGET_VERSION" ]; then
   exit 0
 fi
 
-# 版本号同时出现在 Deployment 名、selector/label、注解、镜像 tag、LGCHAT_VERSION 中，统一替换
+# Deployment 名称按 DNS label 规范把版本里的 . 换成 -（如 v1.2.0 -> agent-whp-v1-2-0）
+sed -i "s|^  name: agent-whp-.*$|  name: agent-whp-${TARGET_NAME_VERSION}|" deployment.yaml
+# 版本号同时出现在 selector/label、注解、镜像 tag、LGCHAT_VERSION 中，统一替换
 sed -i "s|${CURRENT_VERSION}|${TARGET_VERSION}|g" deployment.yaml
 sed -i "s|^\([[:space:]]*agent-whp/git-commit:\).*$|\1 ${APP_REVISION}|" deployment.yaml
 git add deployment.yaml

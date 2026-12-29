@@ -89,4 +89,5 @@ docker compose --profile caddy up -d --build
 
 - [使用说明.md](使用说明.md)：安装配置、界面操作、API 调用示例、常见问题
 - [docs/部署文档.md](docs/部署文档.md)：Docker 容器化、Caddy HTTPS/Basic Auth、GitHub Actions CI/CD、备份恢复、运维排障
+- [docs/Jenkins-ArgoCD.md](docs/Jenkins-ArgoCD.md)：Jenkins 按 Git tag 构建、手动更新 Argo CD / 回滚、接口触发、环境清单与操作排障
 - [docs/技术文档.md](docs/技术文档.md)：实现原理、状态图设计、SSE 协议、搜索策略、数据模型、测试结果与已知限制

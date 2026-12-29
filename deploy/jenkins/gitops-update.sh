@@ -51,7 +51,6 @@ else
 fi
 
 TARGET_VERSION="${TARGET_IMAGE#agent-whp:}"
-CURRENT_NAME_VERSION="$(printf '%s' "$CURRENT_VERSION" | tr '.' '-')"
 TARGET_NAME_VERSION="$(printf '%s' "$TARGET_VERSION" | tr '.' '-')"
 
 # 从镜像版本映射里找到该版本对应的代码 commit

@@ -54,7 +54,7 @@ Jenkins agent-whp-ci（只检出 refs/tags/<TAG> + 编译检查 + docker build�
 - 资源树显示 `deploy agent-whp-ci-N` → `rs agent-whp-ci-N-<hash>` → `pod agent-whp-ci-N-<hash>-<随机>`，Pod 带标签 `app.kubernetes.io/version=ci-N` 与注解 `agent-whp/version=ci-N`；
 - 服务健康接口 `GET http://127.0.0.1:18081/api/health` 返回 `"version":"ci-N"`。
 
-- GitOps 仓库：`git://git-server:9418/agent-whp`（Argo CD Application `agent-whp` 自动同步 + selfHeal + PruneLast；`targetRevision` 由 CD 脚本指向版本 tag `ci-N`）
+- GitOps 仓库：`git://git-server:9418/agent-whp`（Argo CD Application `agent-whp` 自动同步 + selfHeal + PruneLast；`targetRevision` 由 CD 脚本指向版本 tag `v1.2.0`）
 - Argo CD UI：<http://127.0.0.1:18080/applications/argocd/agent-whp>
 - 服务入口（NodePort 30081 → 宿主机 18081）：<http://127.0.0.1:18081/api/health>
 - Jenkins：<http://127.0.0.1:18090>（`admin` / `admin123`）
@@ -111,7 +111,7 @@ docker build --build-arg APP_VERSION=v1.2.0 --build-arg APP_REVISION=<git commit
 
 ### 4.2 手动更新 HTTP 接口（Jenkins Remote API）
 
-认证方式：Jenkins 用户 **API Token**（Jenkins 右上角用户名 → Configure / 设置 → API Token → Add new Token）。使用 Basic Auth：`-u <用户名>:<API_TOKEN>`。
+认证方式：Jenkins 用户 **API Token**（右上角用户名 → 账户/Account → **安全/Security**，或直接打开 <http://127.0.0.1:18090/me/security/> → API Token → Add new Token；Token 值只在创建时显示一次）。使用 Basic Auth：`-u <用户名>:<API_TOKEN>`。演示环境当前已生成 Token 名称 `agent-whp-cd-api`。
 
 ```bash
 # 手动更新到指定版本（v1.2.0）；VERSION=latest 表示 Docker 主机上最新 v* tag（兼容 ci-N）
@@ -159,7 +159,7 @@ Argo CD UI 中可以看到 Deployment `agent-whp-v1-2-0`、副本 `agent-whp-v1-
 ## 6. 集群前置条件（已在本演示环境配置）
 
 - `agent-whp` 命名空间内：
-  - Deployment `agent-whp-ci-N`（2 副本，连接 `postgres` 服务，镜像由 GitOps `deployment.yaml` 指定，`imagePullPolicy: Never`）
+  - Deployment `agent-whp-vX-Y-Z`（2 副本，连接 `postgres` 服务，镜像由 GitOps `deployment.yaml` 指定，`imagePullPolicy: Never`）
   - StatefulSet + Service `postgres`（PostgreSQL 17，PVC `standard` 存储类）
   - Service `agent-whp`（NodePort 30081 → 宿主机 18081，selector 仅 `app: agent-whp`，兼容新旧版本切换）
   - Secret `agent-whp-secrets`（`LGCHAT_API_KEY`）与 `agent-whp-db`（`POSTGRES_PASSWORD`，不在 Git 中，需提前创建）
@@ -169,3 +169,105 @@ Argo CD UI 中可以看到 Deployment `agent-whp-v1-2-0`、副本 `agent-whp-v1-
   ```bat
   mklink /J C:\agent-whp-gitops D:\AI学习\k8s\git
   ```
+
+## 7. 操作速查
+
+### 7.1 发布新版本（Git tag → CI 构建 → 人工确认发布）
+
+```bash
+# 1. 本地打 tag 并推送（版本号即 Git tag）
+git tag -a v1.2.1 -m "v1.2.1"
+git push origin v1.2.1
+
+# 2. Jenkins CI 按 tag 构建镜像（只编译，不自动更新 Argo CD）
+# 页面：http://127.0.0.1:18090/job/agent-whp-ci/build?delay=0sec → TAG=v1.2.1（或 latest）
+curl -u admin:<API_TOKEN> -X POST \
+  "http://127.0.0.1:18090/job/agent-whp-ci/buildWithParameters?TAG=v1.2.1"
+
+# 3. 手动触发 CD 更新到 Argo CD（页面或接口二选一）
+# 页面：http://127.0.0.1:18090/job/agent-whp-cd/build?delay=0sec
+#        ACTION=deploy，VERSION=v1.2.1（或 latest）
+JENKINS_API_TOKEN=<API_TOKEN> bash deploy/jenkins/trigger-cd.sh deploy v1.2.1
+
+# 4. 打开该次构建的人工确认页，点击「确认并继续」后才真正更新
+#    http://127.0.0.1:18090/job/agent-whp-cd/<构建号>/input/
+```
+
+验证：
+
+```bash
+kubectl -n agent-whp get deploy,pods -o wide
+kubectl -n argocd get application agent-whp -o jsonpath='{.spec.source.targetRevision} {.status.sync.status} {.status.health.status}'
+curl -s http://127.0.0.1:18081/api/health
+```
+
+当前环境已构建并部署 `v1.2.0`：Deployment `agent-whp-v1-2-0`（2/2），Argo `targetRevision=v1.2.0`、`Synced / Healthy`，健康接口返回 `"version":"v1.2.0"`。
+
+### 7.2 回滚
+
+```bash
+# 页面：agent-whp-cd → ACTION=rollback，ROLLBACK_VERSION 留空（自动上一版）或指定 ci-9 / v1.1.0
+JENKINS_API_TOKEN=<API_TOKEN> bash deploy/jenkins/trigger-cd.sh rollback   # 自动上一版
+# 同样需要在 /job/agent-whp-cd/<构建号>/input/ 点击「确认并继续」
+```
+
+### 7.3 查询状态
+
+```bash
+# Jenkins 最近一次 CD 构建
+curl -u admin:<API_TOKEN> \
+  "http://127.0.0.1:18090/job/agent-whp-cd/lastBuild/api/json?tree=number,building,result,displayName,description"
+# Jenkins 最近一次 CI 构建
+curl -u admin:<API_TOKEN> \
+  "http://127.0.0.1:18090/job/agent-whp-ci/lastBuild/api/json?tree=number,result,displayName,description"
+
+# Argo CD 应用 JSON / 镜像与版本信息
+TOKEN=$(curl -s -X POST http://127.0.0.1:18080/api/v1/session -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"<ARGO_PASSWORD>"}' | jq -r .token)
+curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:18080/api/v1/applications/agent-whp \
+  | jq '{targetRevision:.spec.source.targetRevision, info:.spec.info, sync:.status.sync.status, health:.status.health.status}'
+
+# GitOps 仓库历史与版本 tag
+git -C /c/agent-whp-gitops/agent-whp log --oneline -5
+git -C /c/agent-whp-gitops/agent-whp tag -l
+```
+
+## 8. 环境清单（演示环境）
+
+| 项目 | 值 |
+| --- | --- |
+| Jenkins | <http://127.0.0.1:18090>，账号 `admin` / `admin123`；API Token 在 <http://127.0.0.1:18090/me/security/> 生成（当前 Token 名称 `agent-whp-cd-api`） |
+| Jenkins 作业 | `agent-whp-ci`（参数 `TAG`，只编译）、`agent-whp-cd`（参数 `ACTION/VERSION/ROLLBACK_VERSION`，人工确认） |
+| Jenkins 作业源文件 | `D:\AI学习\k8s\jenkins\agent-whp-ci.groovy` / `agent-whp-ci-config.xml` / `agent-whp-cd.groovy` / `agent-whp-cd-config.xml` |
+| Jenkins 容器 | `docker` CLI + `/var/run/docker.sock`、`git`、`curl`、`jq`（`/var/jenkins_home/bin/jq`）；凭据 `argocd-admin-password` |
+| Jenkins 辅助挂载 | `C:\agent-whp-gitops`（Junction → `D:\AI学习\k8s\git`），CD 用 `alpine/git` 容器挂到 `/gitops` |
+| Argo CD | <http://127.0.0.1:18080/applications/argocd/agent-whp>，账号 `admin`；密码来自集群 Secret `argocd-initial-admin-secret` |
+| GitOps 仓库 | `git://git-server:9418/agent-whp`（宿主目录 `D:\AI学习\k8s\git\agent-whp`）；Argo Application `agent-whp`（自动同步 + selfHeal + `PruneLast`） |
+| Kubernetes | kind 集群 `kind-argocd-demo`，节点容器 `argocd-demo-control-plane`；namespace `agent-whp` |
+| 集群资源 | Deployment `agent-whp-v1-2-0`（2 副本）、Service `agent-whp`（NodePort 30081 → 宿主机 18081）、StatefulSet/Service `postgres`（PVC `data-postgres-0`） |
+| 集群 Secret | `agent-whp-secrets`（`LGCHAT_API_KEY`）、`agent-whp-db`（`POSTGRES_PASSWORD`）——不在 Git 中 |
+| 服务健康接口 | <http://127.0.0.1:18081/api/health> |
+
+## 9. 常见问题与排障
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| `/job/agent-whp-cd/<构建号>/input/` 没有输入提示/按钮 | 该构建已结束（SUCCESS/ABORTED），不是等待输入状态 | `input` 页只在 `Manual Approval` 暂停时存在；重新触发 CD 构建，用 `lastBuild/api/json` 确认 `building=true` 且描述为“等待人工确认”，再打开 `/job/agent-whp-cd/lastBuild/input/` |
+| 点击「确认并继续」后集群/Argo 看起来没变化 | 目标 `VERSION` 与当前 GitOps 版本相同（`GITOPS_CHANGED=0`，无新提交/滚动更新） | 先创建新 tag 并用 `agent-whp-ci` 构建新镜像，或回滚到其他版本；查看构建日志中的 `GITOPS_CHANGED` |
+| 使用 `?token=...` 触发接口返回 403 | 当前安全策略允许匿名无权限，job 级 remote token 不可用 | 使用 Jenkins 用户 API Token（Basic Auth）：`curl -u admin:<API_TOKEN> .../buildWithParameters` |
+| API Token 在 `/manage/` 里找不到 | API Token 属于用户个人设置，不在系统管理页 | 打开 <http://127.0.0.1:18090/me/security/> → API Token → Add new Token；值只显示一次 |
+| CI 阶段 `pip install` 偶发找不到包 | PyPI 网络临时抖动 | 重跑 `agent-whp-ci` 构建即可（已验证重跑成功） |
+| Deployment 名称里的版本是 `v1-2-0` 而不是 `v1.2.0` | Kubernetes 资源名建议使用 DNS label，版本中的 `.` 换成 `-` | 标签/注解/镜像 tag/Argo targetRevision/健康接口均保持 `v1.2.0` |
+| 回滚到旧 `ci-9` 后 `appCommit=unknown` | 早期 `ci-N` 镜像未写入 `revision` 标签 | 正常；新 `v*` tag 镜像均带 `version/revision` 标签 |
+| Jenkins 控制台中文乱码 | 终端/控制台代码页问题 | 不影响构建与部署结果，浏览器打开 Jenkins 页面显示正常 |
+
+## 10. 验证记录（2026-12-29）
+
+| 验证项 | 方法 | 结果 |
+| --- | --- | --- |
+| 按 Git tag 构建 | `git tag v1.2.0` 推送后，Jenkins CI `#11`（`TAG=v1.2.0`） | 只检出 `refs/tags/v1.2.0`；镜像 `agent-whp:v1.2.0`，标签 `version=v1.2.0`、`revision=4e7353c...`；显示名 `#11 · v1.2.0 · 4e7353cae450` |
+| CI 不自动部署 | 检查 CI 日志与 GitOps/集群 | 仅构建镜像并打印 `BUILD ONLY`，GitOps 无新提交、集群未变化 |
+| 人工更新 Argo CD | 触发 CD `#20`（`VERSION=latest` → `v1.2.0`），确认前检查环境 | 确认前停在 `Manual Approval`，GitOps/集群无变化；点「确认并继续」后提交 `05809df`，Deployment `agent-whp-v1-2-0` 2/2，Argo `targetRevision=v1.2.0`、`Synced/Healthy`，健康接口 `version=v1.2.0` |
+| 回滚 | CD `ACTION=rollback`（自动上一版 `ci-7`/`ci-9` 等） | 生成 rollback GitOps 提交，Deployment/标签/镜像/版本一起回退，Argo Healthy；再次 deploy 可恢复 |
+| API 接口触发 | 使用 API Token 调用 `buildWithParameters`，以及 `trigger-cd.sh` | 返回 `201 Created` + `Location`；构建停在人工确认；`Abort` 后环境无变化 |
+| 版本展示对齐 | Argo UI 树视图与 DETAILS → SUMMARY | 顶部显示 `Synced to v1.2.0`；`IMAGES`、`INFO`、Deployment/Pod 名、标签、健康接口均显示 `v1.2.0` |

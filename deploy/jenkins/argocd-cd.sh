@@ -135,6 +135,9 @@ TARGET_VERSION="${TARGET_IMAGE#agent-whp:}"
 APP_REVISION="$(printf '%s\n' "$UPDATE_OUT" | sed -n 's/^GITOPS_APP_REVISION=//p' | tail -n 1)"
 [ -n "$GITOPS_COMMIT" ] || die "未能解析 GitOps 提交 SHA"
 log "GitOps commit=$GITOPS_COMMIT changed=${GITOPS_CHANGED:-?} version=$TARGET_VERSION image=$TARGET_IMAGE"
+if [ "${GITOPS_CHANGED:-0}" = "0" ]; then
+  log "目标版本 $TARGET_VERSION 与 GitOps 当前版本一致：不会产生新提交或滚动更新，仅刷新 Argo CD Application 并同步状态"
+fi
 
 load_image_to_kind "$TARGET_IMAGE"
 

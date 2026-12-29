@@ -89,6 +89,8 @@ docker build --build-arg APP_VERSION=ci-<N> --build-arg APP_REVISION=<git commit
 
 ## 4. 手动更新到 Argo CD
 
+> 注意：如果 `VERSION` 与 GitOps 当前版本相同（例如当前已是 `ci-8` 又部署 `ci-8`），脚本会输出 `GITOPS_CHANGED=0`，不会产生新提交或滚动更新，只会刷新 Argo CD Application 并同步状态。要看到版本变更，请先用 `agent-whp-ci` 构建新的 `ci-N`，或使用 `VERSION=latest` / 回滚到其他版本。
+
 > `agent-whp-ci` 只负责编译与构建镜像，**不会自动触发** `agent-whp-cd`、不会改 GitOps、不会同步 Argo CD。部署只能通过下面的人工入口（Jenkins 页面或 HTTP 接口）触发。
 
 ### 4.1 Jenkins 页面操作

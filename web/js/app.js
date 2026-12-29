@@ -57,7 +57,8 @@
     theme: LS.get('whp.theme', 'light'),
     attachments: [],
     streaming: false,
-    abortController: null
+    abortController: null,
+    openSeq: 0
   };
 
   /* ------------------------------------------------------------
@@ -390,8 +391,10 @@
   async function openConversation(id) {
     if (state.currentId === id && state.messages.length) { setSidebarOpen(false); return; }
     if (state.streaming) { stopStreaming(); setStreaming(false); }
+    var seq = ++state.openSeq;
     try {
       var data = await api('/api/conversations/' + id);
+      if (seq !== state.openSeq) return;
       state.currentId = id;
       state.messages = data.messages || [];
       upsertConversation(data.conversation, false);
@@ -409,6 +412,7 @@
       scrollToBottom(true);
       updateScrollBottomBtn();
     } catch (e) {
+      if (seq !== state.openSeq) return;
       toast('打开对话失败：' + e.message);
       if (e.status === 404) { loadConversations(); state.currentId = null; showView(); }
     }
@@ -501,23 +505,27 @@
   }
 
   async function handleFilesPicked(files) {
+    var slots = [];
     for (var i = 0; i < files.length; i++) {
       var file = files[i];
       if (state.attachments.length >= 8) { toast('单条消息最多添加 8 个文件'); break; }
       var placeholder = { id: 'up-' + Math.random().toString(36).slice(2), name: file.name, size: file.size, uploading: true };
       state.attachments.push(placeholder);
       renderAttachPreview();
+      slots.push({ file: file, placeholder: placeholder });
+    }
+    await Promise.all(slots.map(async function (slot) {
       try {
-        var meta = await uploadFile(file);
-        var idx = state.attachments.indexOf(placeholder);
+        var meta = await uploadFile(slot.file);
+        var idx = state.attachments.indexOf(slot.placeholder);
         if (idx >= 0) state.attachments[idx] = meta;
       } catch (e) {
-        var idx2 = state.attachments.indexOf(placeholder);
+        var idx2 = state.attachments.indexOf(slot.placeholder);
         if (idx2 >= 0) state.attachments.splice(idx2, 1);
-        toast('「' + file.name + '」上传失败：' + e.message);
+        toast('「' + slot.file.name + '」上传失败：' + e.message);
       }
       renderAttachPreview();
-    }
+    }));
     $('input').focus();
   }
 

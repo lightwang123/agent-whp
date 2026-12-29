@@ -29,24 +29,37 @@ def _pdf_to_text(data: bytes) -> str:
         from pypdf import PdfReader
     except ImportError as exc:  # pragma: no cover
         raise ValueError("服务器缺少 pypdf，无法解析 PDF") from exc
-    reader = PdfReader(io.BytesIO(data))
-    parts = []
-    for i, page in enumerate(reader.pages):
-        if i >= 300:
-            parts.append("\n[...PDF 页数过多，已截断]")
-            break
-        try:
-            parts.append(page.extract_text() or "")
-        except Exception:
-            parts.append("")
-    return "\n".join(parts)
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        if reader.is_encrypted:
+            try:
+                reader.decrypt("")
+            except Exception as exc:
+                raise ValueError("PDF 已加密，无法提取文本") from exc
+        parts = []
+        for i, page in enumerate(reader.pages):
+            if i >= 300:
+                parts.append("\n[...PDF 页数过多，已截断]")
+                break
+            try:
+                parts.append(page.extract_text() or "")
+            except Exception:
+                parts.append("")
+        return "\n".join(parts)
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("PDF 文件损坏或格式不支持，无法解析") from exc
 
 
 def _docx_to_text(data: bytes) -> str:
     ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-    with zipfile.ZipFile(io.BytesIO(data)) as zf:
-        xml = zf.read("word/document.xml")
-    root = ET.fromstring(xml)
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            xml = zf.read("word/document.xml")
+        root = ET.fromstring(xml)
+    except Exception as exc:
+        raise ValueError("Word 文件损坏或格式不支持（仅支持 .docx）") from exc
     lines = []
     for p in root.iter(ns + "p"):
         texts = [t.text or "" for t in p.iter(ns + "t")]

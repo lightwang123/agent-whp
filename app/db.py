@@ -41,6 +41,7 @@ _SCHEMA_STATEMENTS = (
     """,
     "CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages (conversation_id, seq)",
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_messages_conv_seq ON messages (conversation_id, seq)",
+    "CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations (updated_at DESC)",
     """
     CREATE TABLE IF NOT EXISTS uploads (
         id TEXT PRIMARY KEY,
@@ -180,6 +181,13 @@ async def list_messages(cid: str, with_text: bool = False) -> list[dict[str, Any
         )
         rows = await cur.fetchall()
     return [_msg_dto(r, with_text=with_text) for r in rows]
+
+
+async def get_message_attachment_text(mid: str) -> str | None:
+    async with _get_pool().connection() as conn:
+        cur = await conn.execute("SELECT attachment_text FROM messages WHERE id = %s", (mid,))
+        row = await cur.fetchone()
+    return row["attachment_text"] if row else None
 
 
 async def add_message(cid: str, role: str, content: str = "", **kwargs: Any) -> dict[str, Any]:

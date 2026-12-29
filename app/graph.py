@@ -11,6 +11,7 @@
 """
 
 import asyncio
+import os
 from typing import Annotated, Any, TypedDict
 
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
@@ -128,7 +129,7 @@ class GraphService:
         self._pool = AsyncConnectionPool(
             conninfo=config.database_url(),
             min_size=1,
-            max_size=8,
+            max_size=int(os.environ.get("LGCHAT_CHECKPOINTER_POOL_MAX", "8")),
             open=False,
             kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
         )

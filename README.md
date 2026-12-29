@@ -26,8 +26,10 @@ run.bat
 
 ```bat
 set PYTHONIOENCODING=utf-8
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8010
+python -m app
 ```
+
+（`python -m app` 是跨平台启动入口，可用 `LGCHAT_HOST` / `LGCHAT_PORT` 覆盖监听地址与端口，默认 `127.0.0.1:8010`；Windows 下会使用 `SelectorEventLoop` 以兼容 psycopg 异步连接池。）
 
 浏览器打开 <http://127.0.0.1:8010>。API Key 默认读取环境变量 `QWENCLOUD_TOKEN_PLAN_API_KEY`，找不到时回退读取 `~/.qwen/settings.json` 的 `env` 块。
 
@@ -41,6 +43,8 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8010
 | `LGCHAT_DATABASE_URL` | PostgreSQL 连接串（优先级最高）；未设置时可用下方 `LGCHAT_DB_*` 或默认本地连接 | `postgresql://lgchat:lgchat@127.0.0.1:15432/lgchat` |
 | `LGCHAT_DB_HOST` / `PORT` / `USER` / `PASSWORD` / `NAME` | 分项数据库连接配置（Compose 内使用，指向 `postgres:5432`） | — |
 | `LGCHAT_DB_POOL_MAX` | 每个副本业务库连接池上限（checkpointer 另用 8 个连接） | `8` |
+| `LGCHAT_CHECKPOINTER_POOL_MAX` | 每个副本 checkpointer 连接池上限 | `8` |
+| `LGCHAT_HOST` / `LGCHAT_PORT` | `python -m app` 启动入口的监听地址 / 端口 | `127.0.0.1` / `8010` |
 | `LGCHAT_VERSION` | 版本号（展示在 `/api/health`；镜像构建时由 `APP_VERSION` 写入） | `dev` |
 
 ## 目录结构
@@ -54,6 +58,7 @@ app/
   db.py          会话 / 消息 / 上传附件的 PostgreSQL 访问层（psycopg 异步连接池）
   extract.py     附件文本提取（txt/md/pdf/docx/csv/代码等）
   main.py        FastAPI 路由与 SSE 流式输出
+  __main__.py    启动入口（python -m app；Windows 下切 SelectorEventLoop）
 web/             DeepSeek 风格前端（index.html / css / js）
 tests/           冒烟与端到端测试
 docs/技术文档.md  完整技术文档

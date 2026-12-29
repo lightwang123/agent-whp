@@ -171,16 +171,18 @@ async def list_models(force: bool = False) -> list[str]:
         if not force and _models_cache["list"] and time.time() - _models_cache["at"] < 600:
             return list(_models_cache["list"])
         ids: list[str] = []
-        try:
-            async with httpx.AsyncClient(timeout=10) as client:
-                r = await client.get(
-                    f"{config.base_url()}/models",
-                    headers={"Authorization": f"Bearer {config.api_key()}"},
-                )
-                if r.status_code == 200:
-                    ids = [str(m.get("id")) for m in r.json().get("data", []) if m.get("id")]
-        except Exception:
-            ids = []
+        key = config.api_key()
+        if key:
+            try:
+                async with httpx.AsyncClient(timeout=10) as client:
+                    r = await client.get(
+                        f"{config.base_url()}/models",
+                        headers={"Authorization": f"Bearer {key}"},
+                    )
+                    if r.status_code == 200:
+                        ids = [str(m.get("id")) for m in r.json().get("data", []) if m.get("id")]
+            except Exception:
+                ids = []
         if ids:
             chat = [i for i in ids if _is_chat_model(i)]
             preferred = [m for m in config.PREFERRED_MODELS if m in chat]

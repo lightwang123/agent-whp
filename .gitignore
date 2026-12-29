@@ -6,3 +6,4 @@ tests/screenshots/
 .venv/
 .env
 .env.local
+.commandcode/

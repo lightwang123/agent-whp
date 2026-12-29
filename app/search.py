@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import ipaddress
 import json
 import re
 import time
@@ -75,6 +76,40 @@ def _is_blocked_page(text: str) -> bool:
         if kw in head.lower():
             return True
     return False
+
+
+_JS_REDIRECT_RE = re.compile(
+    r'location\.replace\(\s*["\']([^"\']+)["\']|URL\s*=\s*["\']?([^"\'>\s]+)'
+)
+
+
+def _js_redirect_target(html: str) -> str:
+    m = _JS_REDIRECT_RE.search((html or "")[:4000])
+    if m:
+        target = (m.group(1) or m.group(2) or "").strip()
+        if target.startswith(("http://", "https://")):
+            return target
+    return ""
+
+
+def _is_public_url(url: str) -> bool:
+    """只允许抓取公网 http(s) 地址，避免访问回环 / 内网 / 链路本地地址（SSRF）。"""
+    try:
+        p = urlparse(url)
+        if p.scheme not in ("http", "https"):
+            return False
+        host = (p.hostname or "").strip("[]").lower()
+        if not host:
+            return False
+        if host in ("localhost",) or host.endswith((".localhost", ".local", ".internal")):
+            return False
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            return True
+        return ip.is_global
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------- 头条搜索
@@ -170,14 +205,9 @@ def _looks_time_sensitive(query: str) -> bool:
 async def _resolve_baidu_link(client: httpx.AsyncClient, url: str) -> str:
     try:
         r = await client.get(url, headers={"Referer": "https://www.baidu.com/"})
-        m = re.search(
-            r'location\.replace\(\s*["\']([^"\']+)["\']|URL\s*=\s*["\']?([^"\'>\s]+)',
-            r.text[:4000],
-        )
-        if m:
-            target = (m.group(1) or m.group(2) or "").strip()
-            if target.startswith(("http://", "https://")):
-                return target
+        target = _js_redirect_target(r.text)
+        if target:
+            return target
     except Exception:
         pass
     return ""
@@ -245,14 +275,9 @@ async def _resolve_so_link(client: httpx.AsyncClient, url: str) -> str:
     """360 的 so.com/link?m=... 是 JS 跳转页，从其 HTML 中提取真实目标地址。"""
     try:
         r = await client.get(url)
-        m = re.search(
-            r'location\.replace\(\s*["\']([^"\']+)["\']|URL\s*=\s*["\']?([^"\'>\s]+)',
-            r.text[:4000],
-        )
-        if m:
-            target = (m.group(1) or m.group(2) or "").strip()
-            if target.startswith(("http://", "https://")):
-                return target
+        target = _js_redirect_target(r.text)
+        if target:
+            return target
     except Exception:
         pass
     return url
@@ -719,9 +744,13 @@ def _extract_page_text(html: str) -> str:
 
 
 async def _fetch_page(client: httpx.AsyncClient, url: str) -> str:
+    if not _is_public_url(url):
+        return ""
     try:
         async with client.stream("GET", url, timeout=_PAGE_TIMEOUT) as r:
             if r.status_code != 200:
+                return ""
+            if not _is_public_url(str(r.url)):
                 return ""
             ctype = (r.headers.get("content-type") or "").lower()
             if ctype and not any(k in ctype for k in ("html", "text", "xml")):

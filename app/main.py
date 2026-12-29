@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import uuid
 from contextlib import aclosing, asynccontextmanager
 from typing import Any
@@ -10,17 +11,44 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from langchain_core.messages import AIMessageChunk, HumanMessage
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from starlette.datastructures import MutableHeaders
 
 from . import config, db, extract, llm
 from .graph import graphs
+
+MAX_MESSAGE_CHARS = 200_000
+MAX_ATTACHMENTS = 8
+_upload_sem = asyncio.Semaphore(4)
+
+
+class SecurityHeadersMiddleware:
+    """纯 ASGI 中间件：给所有响应附加基础安全响应头（不缓冲 SSE 流）。"""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_wrapper(message: dict[str, Any]) -> None:
+            if message.get("type") == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers.setdefault("X-Content-Type-Options", "nosniff")
+                headers.setdefault("X-Frame-Options", "DENY")
+                headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     await db.init()
-    await graphs.start()
     try:
+        await graphs.start()
         yield
     finally:
         await graphs.stop()
@@ -28,6 +56,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="LangGraph Chat", lifespan=lifespan)
+app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.cors_origins(),
@@ -71,46 +100,66 @@ async def api_health() -> JSONResponse:
 @app.get("/api/models")
 async def api_models() -> dict[str, Any]:
     models = await llm.list_models()
-    default = await llm.resolve_model(None)
+    default = config.default_model()
+    if default not in models:
+        default = models[0] if models else default
     return {"models": models, "default": default, "has_key": bool(config.api_key())}
 
 
 # ---------------------------------------------------------------- uploads
 
+async def _read_upload_limited(file: UploadFile, limit: int) -> bytes:
+    """分块读取上传文件，超过上限立即中止，避免把超大文件整体读入内存。"""
+    buf = bytearray()
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if len(buf) > limit:
+            raise HTTPException(status_code=413, detail="文件超过 30MB 限制")
+    return bytes(buf)
+
+
 @app.post("/api/upload")
 async def api_upload(file: UploadFile = File(...)) -> dict[str, Any]:
-    name = file.filename or "file"
-    data = await file.read()
-    if len(data) > extract.MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="文件超过 30MB 限制")
-    try:
-        text = await asyncio.to_thread(extract.extract_text, name, data)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    name = (file.filename or "file").replace("\x00", "")
+    data = await _read_upload_limited(file, extract.MAX_UPLOAD_BYTES)
+    async with _upload_sem:
+        try:
+            text = await asyncio.to_thread(extract.extract_text, name, data)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     aid = uuid.uuid4().hex[:16]
     await db.save_upload(aid, name, len(data), len(text), text)
     preview = text[:400]
     return {"id": aid, "name": name, "size": len(data), "chars": len(text), "preview": preview}
 
 
+def _safe_file_attr(name: str) -> str:
+    """附件名拼入模型提示前清理引号/换行等，防止破坏 <file> 标签结构。"""
+    return re.sub(r'["\'<>\r\n\t]', "_", name or "file").strip() or "file"
+
+
 async def _load_attachments(ids: list[str]) -> tuple[list[dict], str]:
+    id_list = [str(aid) for aid in ids[:MAX_ATTACHMENTS]]
+    rows = await asyncio.gather(*(db.get_upload(aid) for aid in id_list))
     metas: list[dict] = []
     blocks: list[str] = []
-    for aid in ids[:8]:
-        meta = await db.get_upload(str(aid))
+    for meta in rows:
         if not meta:
             continue
         metas.append({"id": meta["id"], "name": meta["name"], "size": meta.get("size", 0),
                       "chars": meta.get("chars", 0)})
-        blocks.append(f'<file name="{meta["name"]}">\n{meta.get("text", "")}\n</file>')
+        blocks.append(f'<file name="{_safe_file_attr(meta["name"])}">\n{meta.get("text", "")}\n</file>')
     return metas, "\n\n".join(blocks)
 
 
 # ---------------------------------------------------------------- conversations
 
 class ConversationPatch(BaseModel):
-    title: str | None = None
-    model: str | None = None
+    title: str | None = Field(default=None, max_length=200)
+    model: str | None = Field(default=None, max_length=128)
 
 
 @app.get("/api/conversations")
@@ -138,7 +187,8 @@ async def api_patch_conversation(cid: str, body: ConversationPatch) -> dict[str,
     if not conv:
         raise HTTPException(status_code=404, detail="对话不存在")
     title = body.title.strip()[:60] if body.title is not None else None
-    updated = await db.update_conversation(cid, title=title, model=body.model, touch=False)
+    model = await llm.resolve_model(body.model) if body.model else None
+    updated = await db.update_conversation(cid, title=title, model=model, touch=False)
     return updated  # type: ignore[return-value]
 
 
@@ -194,13 +244,13 @@ async def api_export_conversation(cid: str) -> StreamingResponse:
 # ---------------------------------------------------------------- chat (SSE)
 
 class ChatRequest(BaseModel):
-    content: str = ""
-    model: str | None = None
+    content: str = Field(default="", max_length=MAX_MESSAGE_CHARS)
+    model: str | None = Field(default=None, max_length=128)
     deep_think: bool = False
     search: bool = False
-    attachments: list[str] = []
-    mode: str = "chat"  # chat | regenerate | edit
-    message_id: str | None = None
+    attachments: list[str] = Field(default=[], max_length=MAX_ATTACHMENTS)
+    mode: str = Field(default="chat", pattern="^(chat|regenerate|edit)$")
+    message_id: str | None = Field(default=None, max_length=128)
 
 
 def _sse(payload: dict[str, Any]) -> str:
@@ -224,6 +274,17 @@ def _public_message(dto: dict[str, Any] | None) -> dict[str, Any] | None:
     return {k: v for k, v in dto.items() if k != "attachment_text"}
 
 
+async def _add_user_turn(cid: str, model: str, body: "ChatRequest") -> dict[str, Any]:
+    att_metas, att_text = await _load_attachments(body.attachments)
+    dto = await db.add_message(
+        cid, "user", body.content.strip(), attachments=att_metas,
+        attachment_text=att_text or None, model=model,
+        deep_think=body.deep_think, search=body.search,
+    )
+    dto["attachment_text"] = att_text or ""
+    return dto
+
+
 @app.post("/api/conversations/{cid}/chat")
 async def api_chat(cid: str, body: ChatRequest, request: Request) -> StreamingResponse:
     conv = await db.get_conversation(cid)
@@ -231,7 +292,7 @@ async def api_chat(cid: str, body: ChatRequest, request: Request) -> StreamingRe
         raise HTTPException(status_code=404, detail="对话不存在")
 
     model = await llm.resolve_model(body.model)
-    msgs = await db.list_messages(cid, with_text=True)
+    msgs = await db.list_messages(cid)
     auto_titled = (conv["title"] or "新对话").strip() in ("", "新对话")
     is_first_turn = not any(m["role"] == "assistant" for m in msgs)
 
@@ -248,6 +309,7 @@ async def api_chat(cid: str, body: ChatRequest, request: Request) -> StreamingRe
         if not remaining or remaining[-1]["role"] != "user":
             raise HTTPException(status_code=400, detail="没有可重新生成的用户消息")
         user_message = remaining[-1]
+        user_message["attachment_text"] = await db.get_message_attachment_text(user_message["id"]) or ""
         seed_history = remaining[:-1]
     elif body.mode == "edit":
         if not body.message_id or not any(m["id"] == body.message_id and m["role"] == "user" for m in msgs):
@@ -257,25 +319,11 @@ async def api_chat(cid: str, body: ChatRequest, request: Request) -> StreamingRe
         target = next(m for m in msgs if m["id"] == body.message_id)
         await db.delete_messages_from(cid, target["seq"])
         seed_history = [m for m in msgs if m["seq"] < target["seq"]]
-        att_metas, att_text = await _load_attachments(body.attachments)
-        user_message = await db.add_message(
-            cid, "user", body.content.strip(), attachments=att_metas,
-            attachment_text=att_text or None, model=model,
-            deep_think=body.deep_think, search=body.search,
-        )
+        user_message = await _add_user_turn(cid, model, body)
     else:
         if not body.content.strip() and not body.attachments:
             raise HTTPException(status_code=400, detail="消息内容不能为空")
-        att_metas, att_text = await _load_attachments(body.attachments)
-        user_message = await db.add_message(
-            cid, "user", body.content.strip(), attachments=att_metas,
-            attachment_text=att_text or None, model=model,
-            deep_think=body.deep_think, search=body.search,
-        )
-
-    msgs = await db.list_messages(cid, with_text=True)
-    if user_message is not None:
-        user_message = next((m for m in msgs if m["id"] == user_message["id"]), user_message)
+        user_message = await _add_user_turn(cid, model, body)
 
     question = (user_message or {}).get("content") or ""
     question_for_plan = question

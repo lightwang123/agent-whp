@@ -59,17 +59,26 @@ resolve_image() {
 }
 
 load_image_to_kind() {
-  local img="$1"
-  if docker image inspect "$img" >/dev/null 2>&1; then
-    log "将镜像 $img 载入 kind 节点 $K8S_NODE ..."
-    docker save "$img" | docker exec -i "$K8S_NODE" ctr -n k8s.io images import - 2>&1 | tail -n 3
-  elif docker exec "$K8S_NODE" ctr -n k8s.io images ls -q 2>/dev/null | grep -Fq "$img"; then
-    log "镜像 $img 已存在于 kind 节点，跳过载入"
-  else
-    die "镜像 $img 不在 Docker 主机，也不在 kind 节点 $K8S_NODE 中"
-  fi
-  docker exec "$K8S_NODE" ctr -n k8s.io images ls -q 2>/dev/null | grep -Fq "$img" \
-    || die "镜像 $img 载入 kind 节点后仍未找到"
+  local img="$1" node_images
+  node_images="$(docker exec "$K8S_NODE" ctr -n k8s.io images ls -q 2>/dev/null || true)"
+  case "$node_images" in
+    *"$img"*) ;;
+    *)
+      if docker image inspect "$img" >/dev/null 2>&1; then
+        log "将镜像 $img 载入 kind 节点 $K8S_NODE ..."
+        docker save "$img" | docker exec -i "$K8S_NODE" ctr -n k8s.io images import - 2>&1 | tail -n 3
+        node_images="$(docker exec "$K8S_NODE" ctr -n k8s.io images ls -q 2>/dev/null || true)"
+      elif printf '%s\n' "$node_images" | grep -Fq "$img"; then
+        log "镜像 $img 已存在于 kind 节点，跳过载入"
+      else
+        die "镜像 $img 不在 Docker 主机，也不在 kind 节点 $K8S_NODE 中"
+      fi
+      ;;
+  esac
+  case "$node_images" in
+    *"$img"*) ;;
+    *) die "镜像 $img 载入 kind 节点后仍未找到" ;;
+  esac
 }
 
 TARGET_IMAGE=""

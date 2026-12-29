@@ -11,7 +11,7 @@ Jenkins agent-whp-ci（CI：检查 + docker build）
           │  Jenkins agent-whp-cd（手动触发，参数化）
           ▼
 1. 将镜像 docker save | ctr images import 到 kind 节点 argocd-demo-control-plane
-2. 通过 alpine/git 辅助容器挂载 GitOps 仓库（宿主机 D:\AI学习\k8s\git），
+2. 通过 alpine/git 辅助容器挂载 GitOps 仓库（宿主机目录联接 `C:\agent-whp-gitops` → `D:\AI学习\k8s\git`），
    修改 agent-whp/deployment.yaml 的 image 并提交（deploy 或 rollback 提交）
 3. 调用 Argo CD API：刷新仓库 → 按新 commit 触发 sync → 轮询同步与 Healthy 状态
 4. 轮询 NodePort 健康接口 http://host.docker.internal:18081/api/health = 200
@@ -82,4 +82,7 @@ Checkout GitHub main → `compileall` + `import` 检查 → `docker build`，产
   - Secret `agent-whp-secrets`（`LGCHAT_API_KEY`）与 `agent-whp-db`（`POSTGRES_PASSWORD`，不在 Git 中，需提前创建）
 - 镜像需存在于 kind 节点 containerd（`docker save | docker exec -i argocd-demo-control-plane ctr -n k8s.io images import -`），CD 脚本在部署前自动完成这一步。
 - Jenkins 容器要求：`docker`（挂载 `/var/run/docker.sock`）、`git`、`curl`、`jq`（位于 `/var/jenkins_home/bin/jq`），能访问 `host.docker.internal:18080`（Argo CD）与 `host.docker.internal:18081`（服务）。
-- GitOps 仓库通过宿主机目录绑定：`D:\AI学习\k8s\git` → 辅助容器 `/gitops`。
+- GitOps 仓库通过宿主机目录绑定：`C:\agent-whp-gitops` → 辅助容器 `/gitops`。`C:\agent-whp-gitops` 是指向 `D:\AI学习\k8s\git` 的目录联接（Junction），用 ASCII 路径避免中文路径经 Jenkins 环境变量传递到 Docker 时出现编码问题：
+  ```bat
+  mklink /J C:\agent-whp-gitops D:\AI学习\k8s\git
+  ```

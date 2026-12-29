@@ -18,7 +18,7 @@ ARGOCD_URL="${ARGOCD_URL:-http://host.docker.internal:18080}"
 ARGOCD_USER="${ARGOCD_USER:-admin}"
 ARGOCD_APP="${ARGOCD_APP:-agent-whp}"
 ARGOCD_PASSWORD="${ARGOCD_PASSWORD:-}"
-GITOPS_HOST_DIR="${GITOPS_HOST_DIR:-D:\\AI学习\\k8s\\git}"
+GITOPS_HOST_DIR="${GITOPS_HOST_DIR:-C:\\agent-whp-gitops}"
 K8S_NODE="${K8S_NODE:-argocd-demo-control-plane}"
 HEALTH_URL="${HEALTH_URL:-http://host.docker.internal:18081/api/health}"
 JQ="${JQ:-/var/jenkins_home/bin/jq}"
@@ -124,7 +124,7 @@ curl -s -o /dev/null -H "Authorization: Bearer $TOKEN" \
   "$ARGOCD_URL/api/v1/applications/$ARGOCD_APP?refresh=normal" || true
 sleep 2
 
-sync_body="$("$JQ" -n --arg rev "$GITOPS_COMMIT" '{revision:$rev, prune:true}')"
+sync_body="$("$JQ" -n '{prune:true}')"
 for attempt in 1 2 3; do
   sync_resp="$(mktemp)"
   sync_code="$(curl -s -o "$sync_resp" -w '%{http_code}' -X POST \

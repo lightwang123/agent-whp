@@ -1,13 +1,12 @@
 import json
 import os
 from pathlib import Path
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "web"
-DATA_DIR = Path(os.environ.get("LGCHAT_DATA_DIR", str(ROOT / "data")))
-UPLOAD_DIR = DATA_DIR / "uploads"
-DB_PATH = DATA_DIR / "chat.db"
-CHECKPOINT_DB = DATA_DIR / "checkpoints.db"
+
+DEFAULT_DATABASE_URL = "postgresql://lgchat:lgchat@127.0.0.1:15432/lgchat"
 
 DEFAULT_BASE_URL = "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
 KEY_ENV = "QWENCLOUD_TOKEN_PLAN_API_KEY"
@@ -73,6 +72,16 @@ def cors_origins() -> list[str]:
     return [o.strip() for o in raw.split(",") if o.strip()] or ["*"]
 
 
-def ensure_dirs() -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+def database_url() -> str:
+    explicit = os.environ.get("LGCHAT_DATABASE_URL") or os.environ.get("DATABASE_URL")
+    if explicit:
+        return explicit
+    host = os.environ.get("LGCHAT_DB_HOST")
+    if not host:
+        return DEFAULT_DATABASE_URL
+    user = quote(os.environ.get("LGCHAT_DB_USER", "lgchat"), safe="")
+    password = os.environ.get("LGCHAT_DB_PASSWORD", "")
+    name = quote(os.environ.get("LGCHAT_DB_NAME", "lgchat"), safe="")
+    port = os.environ.get("LGCHAT_DB_PORT", "5432")
+    auth = f"{user}:{quote(password, safe='')}@" if password else f"{user}@"
+    return f"postgresql://{auth}{host}:{port}/{name}"

@@ -1,54 +1,92 @@
 import json
-import sqlite3
+import os
 import time
 import uuid
 from typing import Any
 
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
+
 from . import config
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS conversations (
-    id TEXT PRIMARY KEY,
-    title TEXT NOT NULL DEFAULT '新对话',
-    model TEXT,
-    created_at REAL NOT NULL,
-    updated_at REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS messages (
-    id TEXT PRIMARY KEY,
-    conversation_id TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    role TEXT NOT NULL,
-    content TEXT NOT NULL DEFAULT '',
-    reasoning TEXT,
-    sources TEXT,
-    attachments TEXT,
-    attachment_text TEXT,
-    model TEXT,
-    deep_think INTEGER NOT NULL DEFAULT 0,
-    search INTEGER NOT NULL DEFAULT 0,
-    error TEXT,
-    created_at REAL NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, seq);
-"""
+_SCHEMA_LOCK_KEY = 812_345_001
+
+_SCHEMA_STATEMENTS = (
+    """
+    CREATE TABLE IF NOT EXISTS conversations (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '新对话',
+        model TEXT,
+        created_at DOUBLE PRECISION NOT NULL,
+        updated_at DOUBLE PRECISION NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS messages (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL DEFAULT '',
+        reasoning TEXT,
+        sources TEXT,
+        attachments TEXT,
+        attachment_text TEXT,
+        model TEXT,
+        deep_think INTEGER NOT NULL DEFAULT 0,
+        search INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        created_at DOUBLE PRECISION NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages (conversation_id, seq)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_messages_conv_seq ON messages (conversation_id, seq)",
+    """
+    CREATE TABLE IF NOT EXISTS uploads (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        size BIGINT NOT NULL,
+        chars INTEGER NOT NULL,
+        text TEXT NOT NULL,
+        created_at DOUBLE PRECISION NOT NULL
+    )
+    """,
+)
+
+_pool: AsyncConnectionPool | None = None
 
 
-def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(str(config.DB_PATH), timeout=15)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA foreign_keys=ON")
-    return conn
+def _get_pool() -> AsyncConnectionPool:
+    if _pool is None:
+        raise RuntimeError("数据库尚未初始化")
+    return _pool
 
 
-def init() -> None:
-    config.ensure_dirs()
-    with _connect() as conn:
-        conn.executescript(_SCHEMA)
+async def init() -> None:
+    global _pool
+    if _pool is None:
+        _pool = AsyncConnectionPool(
+            conninfo=config.database_url(),
+            min_size=1,
+            max_size=int(os.environ.get("LGCHAT_DB_POOL_MAX", "8")),
+            open=False,
+            kwargs={"row_factory": dict_row},
+        )
+    await _pool.open(wait=True, timeout=30)
+    async with _pool.connection() as conn:
+        await conn.execute("SELECT pg_advisory_xact_lock(%s)", (_SCHEMA_LOCK_KEY,))
+        for stmt in _SCHEMA_STATEMENTS:
+            await conn.execute(stmt)
 
 
-def _conv_dto(row: sqlite3.Row) -> dict[str, Any]:
+async def close() -> None:
+    global _pool
+    if _pool is not None:
+        await _pool.close()
+        _pool = None
+
+
+def _conv_dto(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": row["id"],
         "title": row["title"],
@@ -58,7 +96,7 @@ def _conv_dto(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def _msg_dto(row: sqlite3.Row, with_text: bool = False) -> dict[str, Any]:
+def _msg_dto(row: dict[str, Any], with_text: bool = False) -> dict[str, Any]:
     dto: dict[str, Any] = {
         "id": row["id"],
         "conversation_id": row["conversation_id"],
@@ -79,67 +117,72 @@ def _msg_dto(row: sqlite3.Row, with_text: bool = False) -> dict[str, Any]:
     return dto
 
 
-def list_conversations() -> list[dict[str, Any]]:
-    with _connect() as conn:
-        rows = conn.execute(
-            "SELECT * FROM conversations ORDER BY updated_at DESC"
-        ).fetchall()
+async def list_conversations() -> list[dict[str, Any]]:
+    async with _get_pool().connection() as conn:
+        cur = await conn.execute("SELECT * FROM conversations ORDER BY updated_at DESC")
+        rows = await cur.fetchall()
     return [_conv_dto(r) for r in rows]
 
 
-def create_conversation(model: str | None = None, title: str = "新对话") -> dict[str, Any]:
+async def create_conversation(model: str | None = None, title: str = "新对话") -> dict[str, Any]:
     now = time.time()
     cid = uuid.uuid4().hex
-    with _connect() as conn:
-        conn.execute(
-            "INSERT INTO conversations (id, title, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+    async with _get_pool().connection() as conn:
+        cur = await conn.execute(
+            "INSERT INTO conversations (id, title, model, created_at, updated_at) "
+            "VALUES (%s, %s, %s, %s, %s) RETURNING *",
             (cid, title, model, now, now),
         )
-        row = conn.execute("SELECT * FROM conversations WHERE id = ?", (cid,)).fetchone()
+        row = await cur.fetchone()
     return _conv_dto(row)
 
 
-def get_conversation(cid: str) -> dict[str, Any] | None:
-    with _connect() as conn:
-        row = conn.execute("SELECT * FROM conversations WHERE id = ?", (cid,)).fetchone()
+async def get_conversation(cid: str) -> dict[str, Any] | None:
+    async with _get_pool().connection() as conn:
+        cur = await conn.execute("SELECT * FROM conversations WHERE id = %s", (cid,))
+        row = await cur.fetchone()
     return _conv_dto(row) if row else None
 
 
-def update_conversation(cid: str, *, title: str | None = None, model: str | None = None,
-                        touch: bool = True) -> dict[str, Any] | None:
+async def update_conversation(cid: str, *, title: str | None = None, model: str | None = None,
+                              touch: bool = True) -> dict[str, Any] | None:
     sets, params = [], []
     if title is not None:
-        sets.append("title = ?")
+        sets.append("title = %s")
         params.append(title)
     if model is not None:
-        sets.append("model = ?")
+        sets.append("model = %s")
         params.append(model)
     if touch:
-        sets.append("updated_at = ?")
+        sets.append("updated_at = %s")
         params.append(time.time())
-    if sets:
-        params.append(cid)
-        with _connect() as conn:
-            conn.execute(f"UPDATE conversations SET {', '.join(sets)} WHERE id = ?", params)
-    return get_conversation(cid)
+    async with _get_pool().connection() as conn:
+        if sets:
+            await conn.execute(
+                f"UPDATE conversations SET {', '.join(sets)} WHERE id = %s", params + [cid]
+            )
+        cur = await conn.execute("SELECT * FROM conversations WHERE id = %s", (cid,))
+        row = await cur.fetchone()
+    return _conv_dto(row) if row else None
 
 
-def delete_conversation(cid: str) -> bool:
-    with _connect() as conn:
-        conn.execute("DELETE FROM messages WHERE conversation_id = ?", (cid,))
-        cur = conn.execute("DELETE FROM conversations WHERE id = ?", (cid,))
-    return cur.rowcount > 0
+async def delete_conversation(cid: str) -> bool:
+    async with _get_pool().connection() as conn:
+        await conn.execute("DELETE FROM messages WHERE conversation_id = %s", (cid,))
+        cur = await conn.execute("DELETE FROM conversations WHERE id = %s", (cid,))
+        return cur.rowcount > 0
 
 
-def list_messages(cid: str, with_text: bool = False) -> list[dict[str, Any]]:
-    with _connect() as conn:
-        rows = conn.execute(
-            "SELECT * FROM messages WHERE conversation_id = ? ORDER BY seq ASC", (cid,)
-        ).fetchall()
+async def list_messages(cid: str, with_text: bool = False) -> list[dict[str, Any]]:
+    async with _get_pool().connection() as conn:
+        cur = await conn.execute(
+            "SELECT * FROM messages WHERE conversation_id = %s ORDER BY seq ASC", (cid,)
+        )
+        rows = await cur.fetchall()
     return [_msg_dto(r, with_text=with_text) for r in rows]
 
 
-def add_message(cid: str, role: str, content: str = "", **kwargs: Any) -> dict[str, Any]:
+async def add_message(cid: str, role: str, content: str = "", **kwargs: Any) -> dict[str, Any]:
     now = time.time()
     mid = kwargs.pop("id", None) or uuid.uuid4().hex
 
@@ -150,15 +193,19 @@ def add_message(cid: str, role: str, content: str = "", **kwargs: Any) -> dict[s
             return v
         return json.dumps(v, ensure_ascii=False)
 
-    with _connect() as conn:
-        row = conn.execute(
-            "SELECT COALESCE(MAX(seq), 0) AS m FROM messages WHERE conversation_id = ?", (cid,)
-        ).fetchone()
+    async with _get_pool().connection() as conn:
+        # 同一会话的消息序号串行分配，避免多副本并发写入时 seq 冲突
+        await conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (cid,))
+        cur = await conn.execute(
+            "SELECT COALESCE(MAX(seq), 0) AS m FROM messages WHERE conversation_id = %s", (cid,)
+        )
+        row = await cur.fetchone()
         seq = int(row["m"]) + 1
-        conn.execute(
+        cur = await conn.execute(
             """INSERT INTO messages (id, conversation_id, seq, role, content, reasoning, sources,
                    attachments, attachment_text, model, deep_think, search, error, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+               RETURNING *""",
             (
                 mid, cid, seq, role, content or "",
                 kwargs.get("reasoning"),
@@ -172,25 +219,45 @@ def add_message(cid: str, role: str, content: str = "", **kwargs: Any) -> dict[s
                 now,
             ),
         )
-        conn.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (now, cid))
-        mrow = conn.execute("SELECT * FROM messages WHERE id = ?", (mid,)).fetchone()
+        mrow = await cur.fetchone()
+        await conn.execute("UPDATE conversations SET updated_at = %s WHERE id = %s", (now, cid))
     return _msg_dto(mrow)
 
 
-def delete_messages_from(cid: str, seq: int) -> None:
+async def delete_messages_from(cid: str, seq: int) -> None:
     """删除 seq 及之后的所有消息。"""
-    with _connect() as conn:
-        conn.execute(
-            "DELETE FROM messages WHERE conversation_id = ? AND seq >= ?", (cid, seq)
+    async with _get_pool().connection() as conn:
+        await conn.execute(
+            "DELETE FROM messages WHERE conversation_id = %s AND seq >= %s", (cid, seq)
         )
-        conn.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (time.time(), cid))
+        await conn.execute(
+            "UPDATE conversations SET updated_at = %s WHERE id = %s", (time.time(), cid)
+        )
 
 
-def ping() -> bool:
+async def save_upload(aid: str, name: str, size: int, chars: int, text: str) -> None:
+    async with _get_pool().connection() as conn:
+        await conn.execute(
+            """INSERT INTO uploads (id, name, size, chars, text, created_at)
+               VALUES (%s, %s, %s, %s, %s, %s)
+               ON CONFLICT (id) DO NOTHING""",
+            (aid, name, size, chars, text, time.time()),
+        )
+
+
+async def get_upload(aid: str) -> dict[str, Any] | None:
+    async with _get_pool().connection() as conn:
+        cur = await conn.execute(
+            "SELECT id, name, size, chars, text FROM uploads WHERE id = %s", (aid,)
+        )
+        return await cur.fetchone()
+
+
+async def ping() -> bool:
     """健康检查：确认业务库可读。"""
     try:
-        with _connect() as conn:
-            conn.execute("SELECT 1").fetchone()
+        async with _get_pool().connection() as conn:
+            await conn.execute("SELECT 1")
         return True
     except Exception:
         return False

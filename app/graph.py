@@ -7,22 +7,25 @@
 - plan_queries：结合当前日期生成搜索关键词（关闭深度思考，快速返回）
 - web_search  ：多引擎联网搜索 + 实时天气 + 网页正文抓取
 - generate    ：注入搜索来源后调用对话模型（可开启深度思考），流式输出答案/推理
-- 记忆        ：AsyncSqliteSaver 以 thread_id（= 会话 id）持久化 messages
+- 记忆        ：AsyncPostgresSaver 以 thread_id（= 会话 id）持久化 messages（多副本共享）
 """
 
-from contextlib import AsyncExitStack
+import asyncio
 from typing import Annotated, Any, TypedDict
 
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
-from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
 
 from . import config, llm, search
 
 HISTORY_LIMIT = 60
 MESSAGE_CHAR_LIMIT = 120_000
+_MIGRATION_LOCK_KEY = 812_345_002
 
 
 class ChatState(TypedDict, total=False):
@@ -114,24 +117,49 @@ def build_graph() -> StateGraph:
 
 
 class GraphService:
-    """管理编译后的图与 SQLite checkpointer 的生命周期。"""
+    """管理编译后的图与 PostgreSQL checkpointer 的生命周期。"""
 
     def __init__(self) -> None:
         self.graph: Any = None
-        self._saver: AsyncSqliteSaver | None = None
-        self._stack = AsyncExitStack()
+        self._saver: AsyncPostgresSaver | None = None
+        self._pool: AsyncConnectionPool | None = None
 
     async def start(self) -> None:
-        config.ensure_dirs()
-        self._saver = await self._stack.enter_async_context(
-            AsyncSqliteSaver.from_conn_string(str(config.CHECKPOINT_DB))
+        self._pool = AsyncConnectionPool(
+            conninfo=config.database_url(),
+            min_size=1,
+            max_size=8,
+            open=False,
+            kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
         )
+        await self._pool.open(wait=True, timeout=30)
+        self._saver = AsyncPostgresSaver(self._pool)
+        await self._setup_schema()
         self.graph = build_graph().compile(checkpointer=self._saver)
 
+    async def _setup_schema(self) -> None:
+        # 多副本同时启动时串行执行 checkpoint 迁移，避免并发写 checkpoint_migrations。
+        # 注意用 try_advisory_lock 轮询而不是阻塞锁：setup 含 CREATE INDEX CONCURRENTLY，
+        # 会等待所有活跃事务结束，阻塞等待锁的连接会持有事务快照导致双方死锁。
+        assert self._saver is not None and self._pool is not None
+        async with self._pool.connection() as conn:
+            while True:
+                cur = await conn.execute("SELECT pg_try_advisory_lock(%s) AS ok", (_MIGRATION_LOCK_KEY,))
+                row = await cur.fetchone()
+                if row and row["ok"]:
+                    break
+                await asyncio.sleep(0.5)
+            try:
+                await self._saver.setup()
+            finally:
+                await conn.execute("SELECT pg_advisory_unlock(%s)", (_MIGRATION_LOCK_KEY,))
+
     async def stop(self) -> None:
-        await self._stack.aclose()
+        if self._pool is not None:
+            await self._pool.close()
         self.graph = None
         self._saver = None
+        self._pool = None
 
     async def reset_thread(self, thread_id: str, history: list[dict[str, Any]]) -> None:
         """清空会话的图记忆，并用给定历史重新播种（编辑 / 重新生成时使用）。"""

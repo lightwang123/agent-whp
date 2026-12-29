@@ -68,7 +68,7 @@ jobs:
         env:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
           IMAGE_TAG: ${{ needs.build-push.outputs.tag }}
-          APP_PORT: ${{ secrets.APP_PORT }}
+          APP_REPLICAS: ${{ secrets.APP_REPLICAS }}
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
@@ -76,27 +76,19 @@ jobs:
           port: ${{ secrets.DEPLOY_PORT || '22' }}
           command_timeout: 10m
           script_stop: true
-          envs: DEPLOY_PATH,IMAGE_TAG,APP_PORT
+          envs: DEPLOY_PATH,IMAGE_TAG,APP_REPLICAS
           script: |
             set -e
             cd "${DEPLOY_PATH:-/opt/agent-whp}"
             echo "deploying ${IMAGE_TAG:-latest}"
             git fetch --prune origin main
             git pull --ff-only origin main
-            docker compose pull app || docker compose build app
-            docker compose up -d --no-deps app
-            PORT="${APP_PORT:-}"
-            if [ -z "$PORT" ] && [ -f .env ]; then
-              PORT="$(grep -E '^APP_PORT=' .env | tail -1 | cut -d= -f2 | tr -d '\r' || true)"
+            docker compose pull app postgres || docker compose build app
+            docker compose up -d --no-deps --wait postgres
+            if [ -z "${APP_REPLICAS:-}" ] && [ -f .env ]; then
+              APP_REPLICAS="$(grep -E '^APP_REPLICAS=' .env | tail -1 | cut -d= -f2 | tr -d '\r' || true)"
             fi
-            PORT="${PORT:-8010}"
-            for i in $(seq 1 20); do
-              if curl -fsS "http://127.0.0.1:${PORT}/api/health" >/dev/null 2>&1; then
-                echo "deploy ok: $(curl -fsS http://127.0.0.1:${PORT}/api/health)"
-                exit 0
-              fi
-              sleep 3
-            done
-            echo "health check failed; recent logs:"
-            docker compose logs --tail=40 app
-            exit 1
+            APP_REPLICAS="${APP_REPLICAS:-2}"
+            echo "scaling app to ${APP_REPLICAS} replica(s)"
+            docker compose up -d --no-deps --wait --wait-timeout 180 --scale app="${APP_REPLICAS}" app
+            docker compose ps app

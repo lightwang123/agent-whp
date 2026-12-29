@@ -18,12 +18,13 @@ from .graph import graphs
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    db.init()
+    await db.init()
     await graphs.start()
     try:
         yield
     finally:
         await graphs.stop()
+        await db.close()
 
 
 app = FastAPI(title="LangGraph Chat", lifespan=lifespan)
@@ -53,7 +54,7 @@ async def favicon() -> FileResponse:
 
 @app.get("/api/health")
 async def api_health() -> JSONResponse:
-    checks = {"db": db.ping(), "graph": graphs.graph is not None}
+    checks = {"db": await db.ping(), "graph": graphs.graph is not None}
     ok = all(checks.values())
     return JSONResponse(
         status_code=200 if ok else 503,
@@ -72,10 +73,6 @@ async def api_models() -> dict[str, Any]:
 
 # ---------------------------------------------------------------- uploads
 
-def _upload_path(aid: str):
-    return config.UPLOAD_DIR / f"{aid}.json"
-
-
 @app.post("/api/upload")
 async def api_upload(file: UploadFile = File(...)) -> dict[str, Any]:
     name = file.filename or "file"
@@ -87,29 +84,17 @@ async def api_upload(file: UploadFile = File(...)) -> dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     aid = uuid.uuid4().hex[:16]
-    meta = {
-        "id": aid,
-        "name": name,
-        "size": len(data),
-        "chars": len(text),
-        "text": text,
-    }
-    config.ensure_dirs()
-    _upload_path(aid).write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    await db.save_upload(aid, name, len(data), len(text), text)
     preview = text[:400]
     return {"id": aid, "name": name, "size": len(data), "chars": len(text), "preview": preview}
 
 
-def _load_attachments(ids: list[str]) -> tuple[list[dict], str]:
+async def _load_attachments(ids: list[str]) -> tuple[list[dict], str]:
     metas: list[dict] = []
     blocks: list[str] = []
     for aid in ids[:8]:
-        p = _upload_path(str(aid))
-        if not p.exists():
-            continue
-        try:
-            meta = json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
+        meta = await db.get_upload(str(aid))
+        if not meta:
             continue
         metas.append({"id": meta["id"], "name": meta["name"], "size": meta.get("size", 0),
                       "chars": meta.get("chars", 0)})
@@ -126,36 +111,36 @@ class ConversationPatch(BaseModel):
 
 @app.get("/api/conversations")
 async def api_list_conversations() -> dict[str, Any]:
-    return {"conversations": db.list_conversations()}
+    return {"conversations": await db.list_conversations()}
 
 
 @app.post("/api/conversations")
 async def api_create_conversation(body: ConversationPatch | None = None) -> dict[str, Any]:
     model = await llm.resolve_model(body.model if body else None)
-    return db.create_conversation(model=model)
+    return await db.create_conversation(model=model)
 
 
 @app.get("/api/conversations/{cid}")
 async def api_get_conversation(cid: str) -> dict[str, Any]:
-    conv = db.get_conversation(cid)
+    conv = await db.get_conversation(cid)
     if not conv:
         raise HTTPException(status_code=404, detail="对话不存在")
-    return {"conversation": conv, "messages": db.list_messages(cid)}
+    return {"conversation": conv, "messages": await db.list_messages(cid)}
 
 
 @app.patch("/api/conversations/{cid}")
 async def api_patch_conversation(cid: str, body: ConversationPatch) -> dict[str, Any]:
-    conv = db.get_conversation(cid)
+    conv = await db.get_conversation(cid)
     if not conv:
         raise HTTPException(status_code=404, detail="对话不存在")
     title = body.title.strip()[:60] if body.title is not None else None
-    updated = db.update_conversation(cid, title=title, model=body.model, touch=False)
+    updated = await db.update_conversation(cid, title=title, model=body.model, touch=False)
     return updated  # type: ignore[return-value]
 
 
 @app.delete("/api/conversations/{cid}")
 async def api_delete_conversation(cid: str) -> dict[str, Any]:
-    if not db.delete_conversation(cid):
+    if not await db.delete_conversation(cid):
         raise HTTPException(status_code=404, detail="对话不存在")
     await graphs.delete_thread(cid)
     return {"ok": True}
@@ -163,10 +148,10 @@ async def api_delete_conversation(cid: str) -> dict[str, Any]:
 
 @app.get("/api/conversations/{cid}/export")
 async def api_export_conversation(cid: str) -> StreamingResponse:
-    conv = db.get_conversation(cid)
+    conv = await db.get_conversation(cid)
     if not conv:
         raise HTTPException(status_code=404, detail="对话不存在")
-    msgs = db.list_messages(cid)
+    msgs = await db.list_messages(cid)
     lines = [f"# {conv['title']}", ""]
     for m in msgs:
         if m["role"] == "user":
@@ -237,12 +222,12 @@ def _public_message(dto: dict[str, Any] | None) -> dict[str, Any] | None:
 
 @app.post("/api/conversations/{cid}/chat")
 async def api_chat(cid: str, body: ChatRequest, request: Request) -> StreamingResponse:
-    conv = db.get_conversation(cid)
+    conv = await db.get_conversation(cid)
     if not conv:
         raise HTTPException(status_code=404, detail="对话不存在")
 
     model = await llm.resolve_model(body.model)
-    msgs = db.list_messages(cid, with_text=True)
+    msgs = await db.list_messages(cid, with_text=True)
     auto_titled = (conv["title"] or "新对话").strip() in ("", "新对话")
     is_first_turn = not any(m["role"] == "assistant" for m in msgs)
 
@@ -254,7 +239,7 @@ async def api_chat(cid: str, body: ChatRequest, request: Request) -> StreamingRe
         if not body.message_id or not any(m["id"] == body.message_id and m["role"] == "assistant" for m in msgs):
             raise HTTPException(status_code=400, detail="要重新生成的消息不存在")
         target = next(m for m in msgs if m["id"] == body.message_id)
-        db.delete_messages_from(cid, target["seq"])
+        await db.delete_messages_from(cid, target["seq"])
         remaining = [m for m in msgs if m["seq"] < target["seq"]]
         if not remaining or remaining[-1]["role"] != "user":
             raise HTTPException(status_code=400, detail="没有可重新生成的用户消息")
@@ -266,10 +251,10 @@ async def api_chat(cid: str, body: ChatRequest, request: Request) -> StreamingRe
         if not body.content.strip() and not body.attachments:
             raise HTTPException(status_code=400, detail="消息内容不能为空")
         target = next(m for m in msgs if m["id"] == body.message_id)
-        db.delete_messages_from(cid, target["seq"])
+        await db.delete_messages_from(cid, target["seq"])
         seed_history = [m for m in msgs if m["seq"] < target["seq"]]
-        att_metas, att_text = _load_attachments(body.attachments)
-        user_message = db.add_message(
+        att_metas, att_text = await _load_attachments(body.attachments)
+        user_message = await db.add_message(
             cid, "user", body.content.strip(), attachments=att_metas,
             attachment_text=att_text or None, model=model,
             deep_think=body.deep_think, search=body.search,
@@ -277,14 +262,14 @@ async def api_chat(cid: str, body: ChatRequest, request: Request) -> StreamingRe
     else:
         if not body.content.strip() and not body.attachments:
             raise HTTPException(status_code=400, detail="消息内容不能为空")
-        att_metas, att_text = _load_attachments(body.attachments)
-        user_message = db.add_message(
+        att_metas, att_text = await _load_attachments(body.attachments)
+        user_message = await db.add_message(
             cid, "user", body.content.strip(), attachments=att_metas,
             attachment_text=att_text or None, model=model,
             deep_think=body.deep_think, search=body.search,
         )
 
-    msgs = db.list_messages(cid, with_text=True)
+    msgs = await db.list_messages(cid, with_text=True)
     if user_message is not None:
         user_message = next((m for m in msgs if m["id"] == user_message["id"]), user_message)
 
@@ -298,10 +283,10 @@ async def api_chat(cid: str, body: ChatRequest, request: Request) -> StreamingRe
     # 自动标题：先用首条消息快速生成，流结束后再用模型润色
     if auto_titled:
         new_title = llm.derive_title(question_for_plan)
-        db.update_conversation(cid, title=new_title, model=model, touch=False)
+        await db.update_conversation(cid, title=new_title, model=model, touch=False)
     else:
-        db.update_conversation(cid, model=model, touch=False)
-    conv = db.get_conversation(cid) or conv
+        await db.update_conversation(cid, model=model, touch=False)
+    conv = await db.get_conversation(cid) or conv
 
     assistant_id = uuid.uuid4().hex
     deep_think = bool(body.deep_think)
@@ -317,7 +302,7 @@ async def api_chat(cid: str, body: ChatRequest, request: Request) -> StreamingRe
         saved = False
         error_text: str | None = None
 
-        def persist() -> dict[str, Any] | None:
+        async def persist() -> dict[str, Any] | None:
             nonlocal saved
             if saved:
                 return None
@@ -325,12 +310,18 @@ async def api_chat(cid: str, body: ChatRequest, request: Request) -> StreamingRe
             content = "".join(content_parts)
             reasoning = "".join(reasoning_parts)
             if content.strip() or reasoning.strip():
-                return db.add_message(
+                return await db.add_message(
                     cid, "assistant", content, id=assistant_id, reasoning=reasoning or None,
                     sources=sources or None, model=model, deep_think=deep_think,
                     search=use_search, error=error_text,
                 )
             return None
+
+        async def persist_quietly() -> None:
+            try:
+                await asyncio.shield(persist())
+            except (asyncio.CancelledError, Exception):
+                pass
 
         try:
             yield _sse({
@@ -394,32 +385,32 @@ async def api_chat(cid: str, body: ChatRequest, request: Request) -> StreamingRe
             if not sources and values.get("sources"):
                 sources = list(values["sources"])
 
-            final_msg = persist()
+            final_msg = await persist()
             yield _sse({"type": "done", "message": final_msg, "conversation": conv})
 
             if auto_titled and is_first_turn and question_for_plan:
                 try:
                     refined = await llm.make_title(question_for_plan, title_model)
                     if refined and refined != conv["title"]:
-                        updated = db.update_conversation(cid, title=refined, touch=False)
+                        updated = await db.update_conversation(cid, title=refined, touch=False)
                         yield _sse({"type": "title", "conversation": updated})
                 except Exception:
                     pass
         except asyncio.CancelledError:
-            persist()
+            await persist_quietly()
             raise
         except GeneratorExit:
-            persist()
+            await persist_quietly()
             raise
         except Exception as exc:  # noqa: BLE001
             error_text = llm.friendly_error(exc)
-            persist()
+            await persist_quietly()
             try:
                 yield _sse({"type": "error", "message": error_text})
             except Exception:
                 pass
         finally:
-            persist()
+            await persist_quietly()
 
     return StreamingResponse(
         event_stream(),
